@@ -138,7 +138,7 @@ func (e *Engine) Publish(m *Manifest) error {
 			}
 			return result
 		}
-		progress.done("published")
+		progress.result("published", ProgressRevision{Ref: ref, Revision: p.sha})
 		e.logOperationOutcome("publish", p.state.Repository.Name, p.state.Path, "", "published", LogChanged, " %s at %s", ref, p.sha)
 	}
 	return nil

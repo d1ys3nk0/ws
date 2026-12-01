@@ -204,21 +204,23 @@ func (e *Engine) TreeManifest(manifest *Manifest) (TreeReport, error) {
 			selected[repository.Repository.Name] = repository
 		}
 	}
-	var names []string
+	progress := repositoryProgress{report: e.Progress}
 	if e.Progress != nil {
-		names = []string{"root"}
+		update := ProgressUpdate{Phase: "inspect trees", Workspace: report.Workspace, Repositories: []string{"root"}}
 		for _, repository := range e.Config.Children {
-			names = append(names, repository.Name)
+			update.Repositories = append(update.Repositories, repository.Name)
+			if _, ok := selected[repository.Name]; inChange && !ok {
+				update.Unselected = append(update.Unselected, repository.Name)
+			}
 		}
+		if inChange {
+			update.Repositories = append(update.Repositories, manifest.Missing...)
+		}
+		e.Progress(update)
 	}
-	progress := beginProgress(e.Progress, "inspect trees", names)
 	appendResult := func(row TreeRepository) {
 		report.Repositories = append(report.Repositories, row)
-		if row.TreeState == "error" {
-			progress.done("failed")
-		} else {
-			progress.done(row.TreeState)
-		}
+		progress.result(row.TreeState, row)
 	}
 	appendRepository := func(name, relativePath, trunk string) {
 		progress.start(name)
@@ -272,7 +274,8 @@ func (e *Engine) TreeManifest(manifest *Manifest) (TreeReport, error) {
 	}
 	if inChange {
 		for _, name := range manifest.Missing {
-			report.Repositories = append(report.Repositories, TreeRepository{Name: name, TreeState: "error", SyncState: "error", Detail: "selected repository is absent from current configuration"})
+			progress.start(name)
+			appendResult(TreeRepository{Name: name, TreeState: "error", SyncState: "error", Detail: "selected repository is absent from current configuration"})
 		}
 	}
 	return report, nil

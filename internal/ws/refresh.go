@@ -134,11 +134,11 @@ func (e *Engine) Refresh(m *Manifest) error {
 			return err
 		}
 		if r.Base == baseBefore {
-			progress.done("already current")
+			progress.worktree("already current", r)
 			e.logOperationOutcome("refresh", r.Repository.Name, r.Path, "", "already current", LogSuccess, " at base %s; source %s", abbreviateRevision(r.Base), abbreviateRevision(r.Source))
 			return nil
 		}
-		progress.done("updated")
+		progress.worktree("updated", r)
 		e.logOperationOutcome("refresh", r.Repository.Name, r.Path, "", "updated", LogChanged, " base %s -> %s; source %s -> %s", abbreviateRevision(baseBefore), abbreviateRevision(r.Base), abbreviateRevision(sourceBefore), abbreviateRevision(r.Source))
 		return nil
 	}

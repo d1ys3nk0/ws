@@ -304,25 +304,29 @@ func newStatusResult(m *ws.Manifest, report ws.StatusReport) statusResult {
 func newTreeResult(report ws.TreeReport) treeResult {
 	result := treeResult{Workspace: report.Workspace, Context: report.Context, WorkspaceID: report.WorkspaceID}
 	for _, repository := range report.Repositories {
-		item := treeRepositoryResult{Name: repository.Name, Path: repository.Path, Available: repository.Available, Detail: repository.Detail, TreeState: repository.TreeState}
-		if repository.Available {
-			item.Branch = &repository.Branch
-			if repository.TreeState != "error" {
-				item.Clean = &repository.Clean
-				item.TrackedChanges = &repository.TrackedChanges
-				item.UntrackedFiles = &repository.UntrackedFiles
-			}
-			item.SyncState = &repository.SyncState
-			item.SyncTarget = &repository.SyncTarget
-			if repository.SyncState != "error" && repository.SyncState != "target missing" {
-				item.Ahead = &repository.Ahead
-				item.Behind = &repository.Behind
-			}
-			item.Cached = &repository.Cached
-		}
-		result.Repositories = append(result.Repositories, item)
+		result.Repositories = append(result.Repositories, newTreeRepositoryResult(repository))
 	}
 	return result
+}
+
+func newTreeRepositoryResult(repository ws.TreeRepository) treeRepositoryResult {
+	item := treeRepositoryResult{Name: repository.Name, Path: repository.Path, Available: repository.Available, Detail: repository.Detail, TreeState: repository.TreeState}
+	if repository.Available {
+		item.Branch = &repository.Branch
+		if repository.TreeState != "error" {
+			item.Clean = &repository.Clean
+			item.TrackedChanges = &repository.TrackedChanges
+			item.UntrackedFiles = &repository.UntrackedFiles
+		}
+		item.SyncState = &repository.SyncState
+		item.SyncTarget = &repository.SyncTarget
+		if repository.SyncState != "error" && repository.SyncState != "target missing" {
+			item.Ahead = &repository.Ahead
+			item.Behind = &repository.Behind
+		}
+		item.Cached = &repository.Cached
+	}
+	return item
 }
 
 func newMergeResult(m *ws.Manifest) mergeResult {
@@ -580,23 +584,7 @@ func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 	case ws.DiffReport:
 		for _, r := range value.Repositories {
 			fmt.Fprintf(out, "%s (%s..%s)\n", r.Name, r.Base, r.Source)
-			if r.Error != "" {
-				fmt.Fprintln(out, "  "+r.Error)
-				continue
-			}
-			for _, f := range r.Files {
-				if f.Binary {
-					fmt.Fprintf(out, "  binary %s\n", f.Path)
-				} else {
-					fmt.Fprintf(out, "  +%d -%d %s\n", f.Added, f.Deleted, f.Path)
-				}
-			}
-			for _, p := range r.Untracked {
-				fmt.Fprintf(out, "  untracked %s\n", p)
-			}
-			if r.Patch != "" {
-				fmt.Fprint(out, r.Patch)
-			}
+			renderDiffDetails(out, r)
 		}
 		return nil
 	case inspectionResult:
@@ -769,6 +757,26 @@ func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 		return nil
 	default:
 		return fmt.Errorf("unsupported output type %T", result)
+	}
+}
+
+func renderDiffDetails(out io.Writer, r ws.DiffRepository) {
+	if r.Error != "" {
+		fmt.Fprintln(out, "  "+r.Error)
+		return
+	}
+	for _, f := range r.Files {
+		if f.Binary {
+			fmt.Fprintf(out, "  binary %s\n", f.Path)
+		} else {
+			fmt.Fprintf(out, "  +%d -%d %s\n", f.Added, f.Deleted, f.Path)
+		}
+	}
+	for _, p := range r.Untracked {
+		fmt.Fprintf(out, "  untracked %s\n", p)
+	}
+	if r.Patch != "" {
+		fmt.Fprint(out, r.Patch)
 	}
 }
 

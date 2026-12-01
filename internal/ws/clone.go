@@ -38,10 +38,13 @@ func CloneWithProgress(cwd, remote, destination string, report ProgressFunc) (Cl
 	if !filepath.IsAbs(root) {
 		root = cwd + string(filepath.Separator) + root
 	}
-	progress := beginProgress(report, "clone", []string{"root"})
+	progress := repositoryProgress{report: report}
+	if report != nil {
+		report(ProgressUpdate{Phase: "clone", Repositories: []string{"root"}, Workspace: root})
+	}
 	progress.start("root")
 	err := cloneRoot(cwd, remote, destination)
-	progress.finish(err, "cloned")
+	progress.finishResult(err, "cloned", CloneRepository{Name: "root", Path: root, Outcome: "cloned"})
 	if err != nil {
 		return result, err
 	}
@@ -140,17 +143,18 @@ func bootstrap(root string, config Config, progressReport ProgressFunc, rootClon
 	progress := progressFor(progressReport, "bootstrap", rows, configuredName)
 	if rootCloned {
 		progress.start("root")
-		progress.done("cloned")
+		progress.result("cloned", CloneRepository{Name: "root", Path: root, Trunk: config.Root.Trunk, Outcome: "cloned"})
 	}
 	for _, r := range ordered {
 		progress.start(r.Name)
 		path := filepath.Join(root, r.Path)
 		outcome, err := bootstrapRepository(root, r, path)
-		progress.finish(err, outcome)
+		result := CloneRepository{Name: r.Name, Path: path, Trunk: r.Trunk, Outcome: outcome}
+		progress.finishResult(err, outcome, result)
 		if err != nil {
 			return fmt.Errorf("repository %s bootstrap: %w", r.Name, err)
 		}
-		report(CloneRepository{Name: r.Name, Path: path, Trunk: r.Trunk, Outcome: outcome})
+		report(result)
 	}
 	return nil
 }

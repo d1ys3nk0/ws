@@ -121,6 +121,12 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 		if len(parts) != 3 || m.Hooks[key].Status != "running" {
 			return failure("interruption", "", fmt.Errorf("retry-hook must identify an exact recorded running hook"))
 		}
+		progress := repositoryProgress{report: e.Progress}
+		if e.Progress != nil {
+			e.Progress(ProgressUpdate{Phase: "authorize retry", Workspace: m.Workspace, Repositories: []string{parts[0]}})
+		}
+		progress.start(parts[0])
+		defer progress.failActive()
 		phase := parts[1]
 		if m.State == "merging" && phase != HookMergeBefore || m.State == "merge-finalizing" && phase != HookMergeAfter {
 			return fmt.Errorf("hook phase does not match lifecycle %s", m.State)
@@ -211,13 +217,16 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 			return fmt.Errorf("inspect external effects of %s, then pass --acknowledge-effects to authorize its retry", key)
 		}
 		if e.DryRun {
+			progress.done("validated")
 			return nil
 		}
 		outcome := m.Hooks[key]
 		outcome.Status = "failed"
 		outcome.Error = "retry explicitly authorized after inspection of external effects"
 		m.Hooks[key] = outcome
-		return e.store.save(m)
+		err = e.store.save(m)
+		progress.finish(err, "authorized")
+		return err
 	}
 	var err error
 	if e.DryRun {

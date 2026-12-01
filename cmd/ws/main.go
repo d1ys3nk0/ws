@@ -27,7 +27,7 @@ func (e incompleteResultError) Error() string {
 	return e.command + " found unresolved workspace issues"
 }
 
-func run(args []string) error {
+func run(args []string) (runErr error) {
 	opts, command, arg, err := parseArguments(args)
 	if err != nil {
 		return err
@@ -40,8 +40,13 @@ func run(args []string) error {
 	color, jsonOutput, dry, force, skipGitHooks := opts.color, opts.json, opts.dry, opts.force, opts.skipHookGit
 	stdoutStyle := humanStyle{enabled: colorEnabled(color, stdoutIsTerminal(), jsonOutput)}
 	stderrStyle := humanStyle{enabled: colorEnabled(color, stderrIsTerminal(), jsonOutput)}
-	progress := newTerminalProgress(command, jsonOutput, stderrStyle)
-	defer progress.clear()
+	progress := newTerminalProgress(command, opts, stdoutStyle)
+	defer func() {
+		finishErr := progress.finish(runErr != nil)
+		if runErr == nil {
+			runErr = finishErr
+		}
+	}()
 	var reportProgress ws.ProgressFunc
 	var logOutput io.Writer = os.Stderr
 	if progress != nil {
@@ -49,7 +54,9 @@ func run(args []string) error {
 		logOutput = progress
 	}
 	output := func(result any) error {
-		progress.clear()
+		if progress.accept(result) {
+			return nil
+		}
 		if jsonOutput {
 			return renderJSON(os.Stdout, result)
 		}
@@ -64,7 +71,9 @@ func run(args []string) error {
 	}
 	if command == "clone" {
 		result, cloneErr := ws.CloneWithProgress(cwd, arg, opts.destination, reportProgress)
-		progress.clear()
+		if progress.accept(result) {
+			return cloneErr
+		}
 		if !jsonOutput {
 			for _, r := range result.Repositories {
 				fmt.Fprintf(os.Stderr, "  %s: %s %s (trunk %s)\n", r.Name, r.Outcome, r.Path, r.Trunk)
@@ -105,6 +114,14 @@ func run(args []string) error {
 		return &ws.Error{Code: "configuration", Err: err}
 	}
 	engine.Progress = reportProgress
+	progress.setWorkspace(engine.Root)
+	if progress != nil {
+		switch command {
+		case "bootstrap", "fetch", "publish":
+			// Their operation logs repeat the data already shown in the table.
+			engine.Out = nil
+		}
+	}
 	engine.DryRun = dry
 	engine.Keep = opts.keep
 	engine.Style = func(semantic ws.LogSemantic, text string) string {
@@ -138,7 +155,7 @@ func run(args []string) error {
 		}
 		engine.SkipMergeHooks = phases
 	}
-	if handled, err := runExtended(engine, command, arg, workspace, cwd, opts, output, progress.clear); handled {
+	if handled, err := runExtended(engine, command, arg, workspace, cwd, opts, output, progress.setWorkspace); handled {
 		return err
 	}
 	var result any
@@ -222,6 +239,7 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
+			progress.setWorkspace(m.Workspace)
 		}
 		if command == "merge" {
 			if message != "" {
@@ -301,7 +319,6 @@ func run(args []string) error {
 			}
 			return nil
 		})
-		progress.clear()
 		if !opts.noCD && !jsonOutput {
 			if command == "create" && err == nil && m != nil {
 				if navErr := navigate(m.Workspace); navErr != nil {
@@ -326,6 +343,12 @@ func run(args []string) error {
 			}
 			if !report.Complete {
 				return incompleteResultError{command: command}
+			}
+			return nil
+		}
+		if command == "push" && progress.accept(pushResult{repositories: pushed, complete: err == nil}) {
+			if err != nil {
+				return operationFailure(command, m, err)
 			}
 			return nil
 		}

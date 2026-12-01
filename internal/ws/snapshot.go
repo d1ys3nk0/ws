@@ -280,7 +280,7 @@ func (e *Engine) Restore(s *Snapshot, name string, fetch bool) (*Manifest, error
 				return m, err
 			}
 		}
-		progress.done("restored")
+		progress.worktree("restored", r)
 	}
 	m.State = "ready"
 	return m, e.store.save(m)

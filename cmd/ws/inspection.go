@@ -173,33 +173,45 @@ func renderInspection(out io.Writer, v inspectionResult, style humanStyle) error
 			unselected++
 			continue
 		}
-		b, target, ahead, behind := "—", "—", "—", "—"
-		if r.Branch != nil {
-			b = *r.Branch
-		}
-		if r.SyncTarget != nil {
-			target = *r.SyncTarget
-			if r.Cached != nil && *r.Cached {
-				target = "cached " + target
-			} else {
-				target = "local " + target
-			}
-		}
-		if r.Ahead != nil {
-			ahead = fmt.Sprint(*r.Ahead)
-		}
-		if r.Behind != nil {
-			behind = fmt.Sprint(*r.Behind)
-		}
-		state := r.TreeState
-		if state == "" {
-			state = "unknown"
-		}
-		rows = append(rows, []string{r.Name, b, state, target, ahead, behind})
+		cells := inspectionCells(r)
+		rows = append(rows, append([]string{r.Name, cells[0], workingTreeState(r)}, cells[1:]...))
 	}
 	if err := renderTable(out, rows); err != nil {
 		return err
 	}
+	return renderInspectionDetails(out, v, style, unselected)
+}
+
+func inspectionCells(r treeRepositoryResult) []string {
+	b, target, ahead, behind := "—", "—", "—", "—"
+	if r.Branch != nil {
+		b = *r.Branch
+	}
+	if r.SyncTarget != nil {
+		target = *r.SyncTarget
+		if r.Cached != nil && *r.Cached {
+			target = "cached " + target
+		} else {
+			target = "local " + target
+		}
+	}
+	if r.Ahead != nil {
+		ahead = fmt.Sprint(*r.Ahead)
+	}
+	if r.Behind != nil {
+		behind = fmt.Sprint(*r.Behind)
+	}
+	return []string{b, target, ahead, behind}
+}
+
+func workingTreeState(r treeRepositoryResult) string {
+	if r.TreeState == "" {
+		return "unknown"
+	}
+	return r.TreeState
+}
+
+func renderInspectionDetails(out io.Writer, v inspectionResult, style humanStyle, unselected int) error {
 	if unselected > 0 {
 		fmt.Fprintf(out, "%d repositories not selected; use --verbose for details.\n", unselected)
 	}

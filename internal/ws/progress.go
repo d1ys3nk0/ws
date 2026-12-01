@@ -1,12 +1,17 @@
 package ws
 
 // ProgressUpdate starts a phase with its repository list or updates one row.
-// Progress is observational. The engine does not depend on a reporter.
+// Workspace and Unselected describe the phase when known. Result carries an
+// optional repository result from the operation. The engine does not depend on
+// a reporter.
 type ProgressUpdate struct {
 	Phase        string
 	Repositories []string
 	Repository   string
 	State        string
+	Workspace    string
+	Unselected   []string
+	Result       any
 }
 
 type ProgressFunc func(ProgressUpdate)
@@ -45,9 +50,11 @@ func (p *repositoryProgress) start(name string) {
 	}
 }
 
-func (p *repositoryProgress) done(state string) {
+func (p *repositoryProgress) done(state string) { p.result(state, nil) }
+
+func (p *repositoryProgress) result(state string, result any) {
 	if p.active != "" {
-		p.report(ProgressUpdate{Repository: p.active, State: state})
+		p.report(ProgressUpdate{Repository: p.active, State: state, Result: result})
 		p.active = ""
 	}
 }
@@ -57,10 +64,14 @@ func (p *repositoryProgress) done(state string) {
 func (p *repositoryProgress) failActive() { p.done("failed") }
 
 func (p *repositoryProgress) finish(err error, state string) {
+	p.finishResult(err, state, nil)
+}
+
+func (p *repositoryProgress) finishResult(err error, state string, result any) {
 	if err != nil {
 		state = "failed"
 	}
-	p.done(state)
+	p.result(state, result)
 }
 
 func childFirstProgress(report ProgressFunc, phase string, states []RepoState) repositoryProgress {
@@ -91,4 +102,19 @@ func (p *repositoryProgress) preview(before int, blockers []string) {
 	} else {
 		p.done("validated")
 	}
+}
+
+func (p *repositoryProgress) worktree(state string, r *RepoState) {
+	p.result(state, ProgressWorktree{Path: r.Path, Baseline: r.Base, Source: r.Source, Target: r.Target})
+}
+
+// ProgressWorktree carries repository data from a managed-worktree checkpoint.
+type ProgressWorktree struct {
+	Path, Baseline, Source, Target string
+}
+
+// ProgressRevision carries a ref and its observed revision for synchronization.
+type ProgressRevision struct {
+	Ref      string
+	Revision string
 }

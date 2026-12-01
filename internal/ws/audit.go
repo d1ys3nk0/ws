@@ -253,7 +253,7 @@ func (e *Engine) audit() (auditInventory, error) {
 				detail = worktreeErr.Error()
 			}
 			appendIssue(&inv, AuditIssue{Repository: repo.Name, Kind: IssueInspectionError, Path: repo.Origin, Detail: detail})
-			progress.done("failed")
+			progress.result("issues", AuditRepository{Name: repo.Name, Origin: repo.Origin})
 			continue
 		}
 		repo.BranchObjects = branches
@@ -318,9 +318,9 @@ func (e *Engine) audit() (auditInventory, error) {
 			}
 		}
 		if len(inv.Report.Issues) > priorIssues || priorRepositoryIssues[repo.Name] {
-			progress.done("issues")
+			progress.result("issues", AuditRepository{Name: repo.Name, Origin: repo.Origin})
 		} else {
-			progress.done("clean")
+			progress.result("clean", AuditRepository{Name: repo.Name, Origin: repo.Origin, Clean: true})
 		}
 	}
 

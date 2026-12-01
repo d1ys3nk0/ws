@@ -301,7 +301,7 @@ func (e *Engine) Fetch() error {
 		if before == after {
 			semantic, outcome = LogSuccess, "already current"
 		}
-		progress.done(outcome)
+		progress.result(outcome, ProgressRevision{Ref: "origin/" + r.Trunk, Revision: abbreviateRevision(after)})
 		e.logOperationOutcome("fetch", r.Name, item.path, "", outcome, semantic, " cached origin/%s at %s", r.Trunk, abbreviateRevision(after))
 	}
 	return nil
@@ -833,7 +833,7 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 				return err
 			}
 		}
-		progress.done("ready")
+		progress.worktree("ready", r)
 	}
 	finalize := beginProgress(e.Progress, "finalize root", []string{"root"})
 	defer finalize.failActive()

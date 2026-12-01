@@ -98,11 +98,11 @@ func (e *Engine) Diff(m *Manifest, opts DiffOptions) (DiffReport, error) {
 		item := DiffRepository{Name: r.Repository.Name, Path: r.Path, Base: r.Base, Files: []DiffFile{}, Commits: []DiffCommit{}, Untracked: []string{}}
 		progress.start(item.Name)
 		err := e.inspectDiff(m, r, opts, &item)
-		progress.finish(err, "inspected")
 		if err != nil {
 			item.Error = err.Error()
 			failures = append(failures, fmt.Errorf("%s: %w", item.Name, err))
 		}
+		progress.finishResult(err, "inspected", item)
 		report.Repositories = append(report.Repositories, item)
 	}
 	return report, errors.Join(failures...)

@@ -76,7 +76,7 @@ func (e *Engine) Pull() ([]PullRepositoryResult, error) {
 			result.Outcome, result.Error = PullFailed, err.Error()
 			failures = append(failures, err)
 		}
-		progress.done(string(result.Outcome))
+		progress.result(string(result.Outcome), result)
 		results = append(results, result)
 	}
 	return results, errors.Join(failures...)

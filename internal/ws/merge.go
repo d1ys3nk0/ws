@@ -771,10 +771,11 @@ func (e *Engine) Merge(m *Manifest, messages ...string) error {
 				}
 			}
 			err := e.applyMerge(m, r)
-			integration.finish(err, outcome)
 			if err != nil {
+				integration.done("failed")
 				return err
 			}
+			integration.worktree(outcome, r)
 		}
 		m.State = "merge-finalizing"
 		if m.Keep {

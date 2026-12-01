@@ -63,7 +63,7 @@ func (e *Engine) Push() ([]PushRepositoryResult, error) {
 		r := repository.repository
 		progress.start(r.Name)
 		result, err := e.pushRepository(repository)
-		progress.finish(err, string(result.Outcome))
+		progress.finishResult(err, string(result.Outcome), result)
 		if err != nil {
 			pending := make([]string, 0, len(repositories)-index-1)
 			for _, next := range repositories[index+1:] {
