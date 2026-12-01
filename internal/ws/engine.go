@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type Engine struct {
 	Config             Config
 	store              store
 	Out                io.Writer
+	Progress           ProgressFunc
 	Style              func(LogSemantic, string) string
 	Force              bool
 	IgnoreHookFailures bool
@@ -191,7 +193,7 @@ func (e *Engine) Mutate(fn func() error) error {
 	return fn()
 }
 func (e *Engine) Bootstrap() error {
-	return bootstrap(e.Root, e.Config, func(result CloneRepository) {
+	return bootstrap(e.Root, e.Config, e.Progress, false, func(result CloneRepository) {
 		semantic, detail := LogChanged, " trunk %s"
 		if result.Outcome == "validated" {
 			semantic, detail = LogSuccess, " existing checkout on trunk %s"
@@ -278,8 +280,11 @@ func (e *Engine) Fetch() error {
 	if err != nil {
 		return err
 	}
+	progress := progressFor(e.Progress, "fetch", repositories, canonicalName)
+	defer progress.failActive()
 	for _, item := range repositories {
 		r := item.repository
+		progress.start(r.Name)
 		if err := validateOrigin(item.path, r); err != nil {
 			return fmt.Errorf("repository %s fetch: %w", r.Name, err)
 		}
@@ -296,6 +301,7 @@ func (e *Engine) Fetch() error {
 		if before == after {
 			semantic, outcome = LogSuccess, "already current"
 		}
+		progress.done(outcome)
 		e.logOperationOutcome("fetch", r.Name, item.path, "", outcome, semantic, " cached origin/%s at %s", r.Trunk, abbreviateRevision(after))
 	}
 	return nil
@@ -608,8 +614,11 @@ func (e *Engine) ensureExternalRootBranch(m *Manifest, root *RepoState) error {
 }
 
 func (e *Engine) preflightCreate(m *Manifest) error {
+	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if err := validateOrigin(r.Origin, r.Repository); err != nil {
 			return err
 		}
@@ -620,6 +629,7 @@ func (e *Engine) preflightCreate(m *Manifest) error {
 			return err
 		}
 		if i == 0 && m.RootCustody == "external" {
+			progress.done("validated")
 			continue
 		}
 		if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
@@ -631,6 +641,7 @@ func (e *Engine) preflightCreate(m *Manifest) error {
 		if _, err := git(r.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
 			return fmt.Errorf("repository %s: branch collision %s", r.Repository.Name, workspaceName(m))
 		}
+		progress.done("validated")
 	}
 	return nil
 }
@@ -696,12 +707,27 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 		return legacyCreationError(m.Tag)
 	}
 	root := &m.Repositories[0]
+	selected := func(r *RepoState) bool {
+		return r == root || m.State != StateExpanding || slices.Contains(m.ExpansionAdded, r.Repository.Name)
+	}
+	var names []string
+	if e.Progress != nil {
+		for i := range m.Repositories {
+			if r := &m.Repositories[i]; selected(r) {
+				names = append(names, r.Repository.Name)
+			}
+		}
+	}
+	baselines := progressFor(e.Progress, "record baselines", m.Repositories, stateName)
+	defer baselines.failActive()
+	baselines.start("root")
 	if err := e.ensureExternalRootBranch(m, root); err != nil {
 		return err
 	}
 	// Record local baselines for all selected repositories before project hooks run.
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		baselines.start(r.Repository.Name)
 		if r.Base == "" {
 			base, err := localBaseline(r)
 			if err != nil {
@@ -711,8 +737,14 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 			if err := e.store.save(m); err != nil {
 				return err
 			}
+			baselines.done("recorded")
+		} else {
+			baselines.done("already recorded")
 		}
 	}
+	progress := beginProgress(e.Progress, "prepare worktrees", names)
+	defer progress.failActive()
+	progress.start("root")
 	if !root.Owned || root.CheckoutCustody == "external" {
 		if err := e.hooksAt(m, root, HookCreateBefore, root.Origin, false); err != nil {
 			return err
@@ -745,17 +777,10 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 	}
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
-		if m.State == StateExpanding && i > 0 {
-			added := false
-			for _, name := range m.ExpansionAdded {
-				if name == r.Repository.Name {
-					added = true
-				}
-			}
-			if !added {
-				continue
-			}
+		if !selected(r) {
+			continue
 		}
+		progress.start(r.Repository.Name)
 		if !r.Owned {
 			if i > 0 {
 				if err := e.hooksAt(m, r, HookCreateBefore, r.Origin, false); err != nil {
@@ -808,10 +833,15 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 				return err
 			}
 		}
+		progress.done("ready")
 	}
+	finalize := beginProgress(e.Progress, "finalize root", []string{"root"})
+	defer finalize.failActive()
+	finalize.start("root")
 	if err := e.hooksAt(m, root, HookCreateAfter, root.Path, true); err != nil {
 		return err
 	}
+	finalize.done("ready")
 	for i := range m.Repositories {
 		h, err := head(m.Repositories[i].Path)
 		if err != nil {
@@ -1058,10 +1088,13 @@ func hooksFor(config Config, repository string) (Hooks, error) {
 
 func (e *Engine) Status(m *Manifest) StatusReport {
 	repos := []RepositoryStatus{}
+	progress := progressFor(e.Progress, "inspect lifecycle", m.Repositories, stateName)
 	for _, r := range m.Repositories {
+		progress.start(r.Repository.Name)
 		state := RepositoryStatus{Name: r.Repository.Name, Path: r.Path, Merged: r.Merged, Removed: r.Removed, Intent: string(r.Intent), RecordedTarget: r.TargetBefore}
 		if r.Repository.Name != "root" && r.Path == "" {
 			state.Error = fmt.Sprintf("selected repository %s is absent from current configuration; restore its workspace.yml entry", r.Repository.Name)
+			progress.done("failed")
 			repos = append(repos, state)
 			continue
 		}
@@ -1094,6 +1127,14 @@ func (e *Engine) Status(m *Manifest) StatusReport {
 				expected = r.Target
 			}
 			state.TargetChanged = expected != "" && target != expected
+		}
+		switch {
+		case state.Error != "" || state.OwnershipError != "":
+			progress.done("failed")
+		case state.Removed:
+			progress.done("removed")
+		default:
+			progress.done("inspected")
 		}
 		repos = append(repos, state)
 	}

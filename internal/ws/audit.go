@@ -232,8 +232,17 @@ func (e *Engine) audit() (auditInventory, error) {
 		}
 	}
 
+	priorRepositoryIssues := map[string]bool{}
+	if e.Progress != nil {
+		for _, issue := range inv.Report.Issues {
+			priorRepositoryIssues[issue.Repository] = true
+		}
+	}
+	progress := progressFor(e.Progress, "audit", repositories, configuredName)
 	for _, repository := range repositories {
+		progress.start(repository.Name)
 		repo := inv.Repositories[repository.Name]
+		priorIssues := len(inv.Report.Issues)
 		branches, branchErr := inventoryBranches(repo.Origin)
 		worktrees, worktreeErr := inventoryWorktrees(repo.Origin)
 		if branchErr != nil || worktreeErr != nil {
@@ -244,6 +253,7 @@ func (e *Engine) audit() (auditInventory, error) {
 				detail = worktreeErr.Error()
 			}
 			appendIssue(&inv, AuditIssue{Repository: repo.Name, Kind: IssueInspectionError, Path: repo.Origin, Detail: detail})
+			progress.done("failed")
 			continue
 		}
 		repo.BranchObjects = branches
@@ -306,6 +316,11 @@ func (e *Engine) audit() (auditInventory, error) {
 			if err := clean(worktree.Path); err != nil {
 				appendIssue(&inv, AuditIssue{Repository: repo.Name, Kind: IssueDirtyCheckout, Path: worktree.Path, Branch: worktree.Branch, Detail: err.Error()})
 			}
+		}
+		if len(inv.Report.Issues) > priorIssues || priorRepositoryIssues[repo.Name] {
+			progress.done("issues")
+		} else {
+			progress.done("clean")
 		}
 	}
 

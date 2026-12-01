@@ -40,7 +40,16 @@ func run(args []string) error {
 	color, jsonOutput, dry, force, skipGitHooks := opts.color, opts.json, opts.dry, opts.force, opts.skipHookGit
 	stdoutStyle := humanStyle{enabled: colorEnabled(color, stdoutIsTerminal(), jsonOutput)}
 	stderrStyle := humanStyle{enabled: colorEnabled(color, stderrIsTerminal(), jsonOutput)}
+	progress := newTerminalProgress(command, jsonOutput, stderrStyle)
+	defer progress.clear()
+	var reportProgress ws.ProgressFunc
+	var logOutput io.Writer = os.Stderr
+	if progress != nil {
+		reportProgress = progress.update
+		logOutput = progress
+	}
 	output := func(result any) error {
+		progress.clear()
 		if jsonOutput {
 			return renderJSON(os.Stdout, result)
 		}
@@ -54,7 +63,8 @@ func run(args []string) error {
 		return err
 	}
 	if command == "clone" {
-		result, cloneErr := ws.Clone(cwd, arg, opts.destination)
+		result, cloneErr := ws.CloneWithProgress(cwd, arg, opts.destination, reportProgress)
+		progress.clear()
 		if !jsonOutput {
 			for _, r := range result.Repositories {
 				fmt.Fprintf(os.Stderr, "  %s: %s %s (trunk %s)\n", r.Name, r.Outcome, r.Path, r.Trunk)
@@ -90,10 +100,11 @@ func run(args []string) error {
 	if command == "_integrate-adapter" {
 		return runIntegrationAdapter(arg, opts.adapterPath)
 	}
-	engine, err := ws.Open(workspace, os.Stderr)
+	engine, err := ws.Open(workspace, logOutput)
 	if err != nil {
 		return &ws.Error{Code: "configuration", Err: err}
 	}
+	engine.Progress = reportProgress
 	engine.DryRun = dry
 	engine.Keep = opts.keep
 	engine.Style = func(semantic ws.LogSemantic, text string) string {
@@ -127,7 +138,7 @@ func run(args []string) error {
 		}
 		engine.SkipMergeHooks = phases
 	}
-	if handled, err := runExtended(engine, command, arg, workspace, cwd, opts, output); handled {
+	if handled, err := runExtended(engine, command, arg, workspace, cwd, opts, output, progress.clear); handled {
 		return err
 	}
 	var result any
@@ -187,8 +198,10 @@ func run(args []string) error {
 			}
 			reader := bufio.NewReader(commandInput)
 			confirm := func(action ws.PruneAction) bool {
+				progress.clear()
 				fmt.Fprintf(os.Stderr, "%s %s in repository %s? [y/N] ", stderrStyle.paint(semanticYellow, pruneActionPrompt(action.Action)), action.Target, action.Repository)
 				answer, _ := reader.ReadString('\n')
+				progress.resume()
 				answer = strings.TrimSpace(answer)
 				return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
 			}
@@ -288,6 +301,7 @@ func run(args []string) error {
 			}
 			return nil
 		})
+		progress.clear()
 		if !opts.noCD && !jsonOutput {
 			if command == "create" && err == nil && m != nil {
 				if navErr := navigate(m.Workspace); navErr != nil {

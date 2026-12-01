@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -194,7 +195,23 @@ func TestPullContinuesAfterCloneAndFetchFailures(t *testing.T) {
 	mustGit(t, e.Root, "remote", "remove", "origin")
 	wantHead := advancePullRemote(t, healthy.URL, "remote.txt")
 
+	var transitions []string
+	e.Progress = func(update ProgressUpdate) {
+		if update.Repository != "" {
+			transitions = append(transitions, update.Repository+" "+update.State)
+		}
+	}
 	results, err := e.Pull()
+	wantTransitions := []string{
+		cloneFailure.Name + " running", cloneFailure.Name + " failed",
+		fetchFailure.Name + " running", fetchFailure.Name + " failed",
+		occupied.Name + " running", occupied.Name + " failed",
+		healthy.Name + " running", healthy.Name + " updated",
+		"root running", "root failed",
+	}
+	if !slices.Equal(transitions, wantTransitions) {
+		t.Fatalf("live transitions = %v, want %v", transitions, wantTransitions)
+	}
 	if err == nil || len(results) != 5 {
 		t.Fatalf("pull = %+v, %v", results, err)
 	}

@@ -28,8 +28,11 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 		if !reflect.DeepEqual(names, m.Expansion) {
 			return nil, nil, fmt.Errorf("retry expansion with the originally requested --only repositories")
 		}
+		progress := progressFor(e.Progress, "check worktrees", m.Repositories, stateName)
+		defer progress.failActive()
 		for i := range m.Repositories {
 			r := &m.Repositories[i]
+			progress.start(r.Repository.Name)
 			if r.Owned || r.Intent == "create" {
 				if _, err := os.Stat(r.Path); err == nil {
 					if err := e.owned(m, r); err != nil {
@@ -38,6 +41,7 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 					if err := clean(r.Path); err != nil {
 						return nil, nil, err
 					}
+					progress.done("validated")
 					continue
 				}
 				if r.Owned {
@@ -50,6 +54,7 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 			if _, err := localBaseline(r); err != nil {
 				return nil, nil, err
 			}
+			progress.done("validated")
 		}
 		return nil, names, nil
 	}
@@ -87,14 +92,18 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 	if len(additions) == 0 {
 		return additions, names, nil
 	}
+	progress := progressFor(e.Progress, "check worktrees", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if err := e.owned(m, r); err != nil {
 			return nil, nil, err
 		}
 		if err := clean(r.Path); err != nil {
 			return nil, nil, err
 		}
+		progress.done("validated")
 	}
 	preview := *m
 	preview.Repositories = additions

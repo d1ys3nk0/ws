@@ -3,6 +3,7 @@ package ws
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,19 @@ func TestDiffIncludesCommittedStagedUnstagedAndUntracked(t *testing.T) {
 	mustGit(t, path, "add", "staged.txt")
 	put(t, filepath.Join(path, "file.txt"), "unstaged\n")
 	put(t, filepath.Join(path, "untracked.txt"), "private contents\n")
+	var planned, inspected []string
+	e.Progress = func(update ProgressUpdate) {
+		if update.Phase != "" {
+			planned = update.Repositories
+		}
+		if update.State == "inspected" {
+			inspected = append(inspected, update.Repository)
+		}
+	}
 	report, err := e.Diff(m, DiffOptions{Only: "repo0", Patch: true})
+	if !slices.Equal(planned, []string{"repo0"}) || !slices.Equal(inspected, planned) {
+		t.Fatalf("filtered diff progress planned %v and inspected %v", planned, inspected)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

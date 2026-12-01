@@ -103,7 +103,7 @@ Hooks must be idempotent, leave their checkout clean when successful, and own st
 
 Workspace Steward records checkout custody and branch custody independently. Audit and prune authorize registered external roots and externally owned branches but never offer to delete them. Destructive cleanup verifies ownership, path, branch, revision, worktree cleanliness, and nested repositories before mutation.
 
-Human results use stdout and progress/errors use stderr. `--json` emits stable command-specific objects. Use `--dry-run` before destructive or remote operations.
+Human results go to stdout. Progress and errors go to stderr. In an interactive terminal, commands that process repositories show a live list on stderr. The list identifies the current phase and repository and clears before the final result. Hook logs and existing confirmation prompts remain visible. Redirected stderr and `TERM=dumb` use the existing log format. `--json` emits stable command-specific objects without the live list. Use `--dry-run` before destructive or remote operations.
 
 ```sh
 task verify

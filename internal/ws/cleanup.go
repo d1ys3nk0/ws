@@ -10,8 +10,11 @@ func (e *Engine) CleanupPlan(m *Manifest) OperationPlan {
 	if m.State != "integrated" && !(m.State == "merge-finalizing" && m.Keep) {
 		plan.Blockers = append(plan.Blockers, "managed workspace has no retained integration awaiting cleanup")
 	}
+	progress := progressFor(e.Progress, "preview", m.Repositories, stateName)
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
+		before := len(plan.Blockers)
 		if err := validateOrigin(r.Origin, r.Repository); err != nil {
 			plan.Blockers = append(plan.Blockers, err.Error())
 		}
@@ -22,15 +25,18 @@ func (e *Engine) CleanupPlan(m *Manifest) OperationPlan {
 			plan.Blockers = append(plan.Blockers, err.Error())
 		}
 		if r.Removed {
+			progress.preview(before, plan.Blockers)
 			continue
 		}
 		if r.Intent == "remove" {
 			if _, err := os.Stat(r.Path); os.IsNotExist(err) {
+				progress.preview(before, plan.Blockers)
 				continue
 			}
 		}
 		if err := e.owned(m, r); err != nil {
 			plan.Blockers = append(plan.Blockers, err.Error())
+			progress.done("blocked")
 			continue
 		}
 		if err := clean(r.Path); err != nil {
@@ -45,6 +51,7 @@ func (e *Engine) CleanupPlan(m *Manifest) OperationPlan {
 		if err := e.cleanupSafety("merge", m, r); err != nil {
 			plan.Blockers = append(plan.Blockers, err.Error())
 		}
+		progress.preview(before, plan.Blockers)
 	}
 	for i := len(m.Repositories) - 1; i >= 0; i-- {
 		r := m.Repositories[i]

@@ -18,9 +18,12 @@ func (e *Engine) publicationRepositories(m *Manifest) ([]changePublication, erro
 		return nil, err
 	}
 	result := []changePublication{}
+	progress := childFirstProgress(e.Progress, "resolve destinations", m.Repositories)
 	for i := 1; i <= len(m.Repositories); i++ {
 		r := &m.Repositories[i%len(m.Repositories)]
+		progress.start(r.Repository.Name)
 		destination, err := pushDestination(r.Path)
+		progress.finish(err, "resolved")
 		if err != nil {
 			return nil, err
 		}
@@ -83,8 +86,11 @@ func (e *Engine) Publish(m *Manifest) error {
 		return err
 	}
 	ref := "refs/heads/" + workspaceName(m)
+	preflight := childFirstProgress(e.Progress, "preflight", m.Repositories)
+	defer preflight.failActive()
 	for i := range repos {
 		p := &repos[i]
+		preflight.start(p.state.Repository.Name)
 		if err = e.publicationLocal(m, p); err != nil {
 			return publicationFailure(repos, i, false, err)
 		}
@@ -104,9 +110,13 @@ func (e *Engine) Publish(m *Manifest) error {
 				return publicationFailure(repos, i, false, fmt.Errorf("repository %s: remote workspace branch is not an ancestor of requested publication", p.state.Repository.Name))
 			}
 		}
+		preflight.done("validated")
 	}
+	progress := childFirstProgress(e.Progress, "publish", m.Repositories)
+	defer progress.failActive()
 	for i := range repos {
 		p := &repos[i]
+		progress.start(p.state.Repository.Name)
 		if err = e.publicationLocal(m, p); err != nil {
 			return publicationFailure(repos, i, true, err)
 		}
@@ -128,6 +138,7 @@ func (e *Engine) Publish(m *Manifest) error {
 			}
 			return result
 		}
+		progress.done("published")
 		e.logOperationOutcome("publish", p.state.Repository.Name, p.state.Path, "", "published", LogChanged, " %s at %s", ref, p.sha)
 	}
 	return nil
@@ -139,9 +150,13 @@ func (e *Engine) PublishPlan(m *Manifest) OperationPlan {
 		plan.Blockers = append(plan.Blockers, err.Error())
 		return plan
 	}
+	progress := childFirstProgress(e.Progress, "preview", m.Repositories)
 	for i := range repos {
 		p := &repos[i]
-		if err = e.publicationLocal(m, p); err != nil {
+		progress.start(p.state.Repository.Name)
+		err = e.publicationLocal(m, p)
+		progress.finish(err, "validated")
+		if err != nil {
 			plan.Blockers = append(plan.Blockers, err.Error())
 		}
 		plan.Steps = append(plan.Steps, PlanStep{Phase: "publish", Repository: p.state.Repository.Name, Target: "refs/heads/" + workspaceName(m), Effect: strings.TrimSpace("publish exact revision " + p.sha), Checkpoint: "pending"})

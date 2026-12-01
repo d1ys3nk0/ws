@@ -53,8 +53,11 @@ func (e *Engine) Export(m *Manifest) (*Snapshot, error) {
 		return nil, err
 	}
 	s := &Snapshot{Version: 2, WorkspaceName: workspaceName(m), Repositories: []SnapshotRepository{}}
+	progress := progressFor(e.Progress, "export", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		p := changePublication{state: r}
 		if err := e.publicationLocal(m, &p); err != nil {
 			return nil, err
@@ -71,6 +74,7 @@ func (e *Engine) Export(m *Manifest) (*Snapshot, error) {
 			return nil, fmt.Errorf("repository %s: local transport URL cannot be exported; configure a portable repository origin", row.Name)
 		}
 		s.Repositories = append(s.Repositories, row)
+		progress.done("exported")
 	}
 	return s, nil
 }
@@ -134,8 +138,11 @@ func (e *Engine) snapshotManifest(s *Snapshot, name string) (*Manifest, error) {
 	return m, nil
 }
 func (e *Engine) restoreObjects(m *Manifest, fetch bool) error {
+	progress := progressFor(e.Progress, "check objects", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if err := validateOrigin(r.Origin, r.Repository); err != nil {
 			return err
 		}
@@ -163,12 +170,16 @@ func (e *Engine) restoreObjects(m *Manifest, fetch bool) error {
 		if !ancestor(r.Origin, r.Base, r.Source) {
 			return fmt.Errorf("repository %s: snapshot base is not an ancestor of source", r.Repository.Name)
 		}
+		progress.done("validated")
 	}
 	return nil
 }
 func (e *Engine) restoreCollision(m *Manifest) error {
+	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if r.Owned || r.Intent == "create" {
 			if _, err := os.Lstat(r.Path); err == nil {
 				if err = e.owned(m, r); err != nil {
@@ -184,6 +195,7 @@ func (e *Engine) restoreCollision(m *Manifest) error {
 				if err = clean(r.Path); err != nil {
 					return err
 				}
+				progress.done("validated")
 				continue
 			}
 		}
@@ -193,6 +205,7 @@ func (e *Engine) restoreCollision(m *Manifest) error {
 		if _, err := git(r.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
 			return fmt.Errorf("repository %s: restore branch collision", r.Repository.Name)
 		}
+		progress.done("validated")
 	}
 	return nil
 }
@@ -240,8 +253,11 @@ func (e *Engine) Restore(s *Snapshot, name string, fetch bool) (*Manifest, error
 			return m, err
 		}
 	}
+	progress := progressFor(e.Progress, "restore worktrees", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if !r.Owned {
 			if r.Intent == "create" {
 				if _, er := os.Lstat(r.Path); er == nil {
@@ -264,6 +280,7 @@ func (e *Engine) Restore(s *Snapshot, name string, fetch bool) (*Manifest, error
 				return m, err
 			}
 		}
+		progress.done("restored")
 	}
 	m.State = "ready"
 	return m, e.store.save(m)

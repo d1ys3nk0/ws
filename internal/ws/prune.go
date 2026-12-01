@@ -162,8 +162,11 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 		return report, nil
 	}
 	names := inv.RepositoryOrder
+	reset := beginProgress(e.Progress, "reset checkouts", names)
 	for _, name := range names {
 		repository := inv.Repositories[name]
+		reset.start(name)
+		before := len(report.Actions)
 		for _, path := range sortedPaths(repository.DirtyExpected) {
 			action := PruneAction{Repository: name, Action: PruneReset, Target: path}
 			if !confirm(action) {
@@ -178,9 +181,13 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 			}
 			record(action, path)
 		}
+		finishPruneProgress(&reset, report.Actions[before:])
 	}
+	remove := beginProgress(e.Progress, "remove worktrees", names)
 	for _, name := range names {
 		repository := inv.Repositories[name]
+		remove.start(name)
+		before := len(report.Actions)
 		for _, path := range sortedPaths(repository.UnexpectedWorktrees) {
 			action := PruneAction{Repository: name, Action: PruneRemoveWorktree, Target: path}
 			if !confirm(action) {
@@ -195,6 +202,7 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 			}
 			record(action, path)
 		}
+		finishPruneProgress(&remove, report.Actions[before:])
 	}
 
 	// Worktree removal can make branches deletable, so inventory again before the
@@ -208,8 +216,11 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 		return report, nil
 	}
 	names = branchesInv.RepositoryOrder
+	branches := beginProgress(e.Progress, "remove branches", names)
 	for _, name := range names {
 		repository := branchesInv.Repositories[name]
+		branches.start(name)
+		before := len(report.Actions)
 		for _, branch := range sortedPaths(repository.UnexpectedBranches) {
 			action := PruneAction{Repository: name, Action: PruneDeleteBranch, Target: branch}
 			if !confirm(action) {
@@ -230,6 +241,7 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 			}
 			record(action, repository.Origin)
 		}
+		finishPruneProgress(&branches, report.Actions[before:])
 	}
 	final, err := e.audit()
 	if err != nil {
@@ -238,4 +250,26 @@ func (e *Engine) Prune(confirm ConfirmPrune) (PruneReport, error) {
 	report.Complete = final.Report.Clean
 	report.RemainingIssues = final.Report.Issues
 	return report, nil
+}
+
+func finishPruneProgress(progress *repositoryProgress, actions []PruneAction) {
+	if len(actions) == 0 {
+		progress.done("skipped")
+		return
+	}
+	outcome := PruneCompleted
+	for _, action := range actions {
+		switch action.Status {
+		case PruneFailed:
+			progress.done(PruneFailed)
+			return
+		case PruneBlocked:
+			outcome = PruneBlocked
+		case PruneDeclined:
+			if outcome == PruneCompleted {
+				outcome = PruneDeclined
+			}
+		}
+	}
+	progress.done(outcome)
 }

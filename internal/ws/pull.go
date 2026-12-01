@@ -67,13 +67,16 @@ func (e *Engine) Pull() ([]PullRepositoryResult, error) {
 
 	results := make([]PullRepositoryResult, 0, len(repositories))
 	var failures []error
+	progress := progressFor(e.Progress, "pull", repositories, canonicalName)
 	for _, item := range repositories {
 		result := PullRepositoryResult{Name: item.repository.Name, Path: item.path, Trunk: item.repository.Trunk}
+		progress.start(result.Name)
 		if err := e.pullRepository(item, &result); err != nil {
 			err = fmt.Errorf("repository %s pull %w", result.Name, err)
 			result.Outcome, result.Error = PullFailed, err.Error()
 			failures = append(failures, err)
 		}
+		progress.done(string(result.Outcome))
 		results = append(results, result)
 	}
 	return results, errors.Join(failures...)
@@ -173,8 +176,10 @@ func (e *Engine) planPull(plan *OperationPlan) {
 		plan.Blockers = append(plan.Blockers, err.Error())
 		return
 	}
+	progress := progressFor(e.Progress, "preview", repositories, canonicalName)
 	for _, item := range repositories {
 		r := item.repository
+		progress.start(r.Name)
 		step := PlanStep{
 			Phase: "pull", Repository: r.Name, Target: item.path,
 			Effect: "fetch and rebase local trunk " + r.Trunk, Checkpoint: "pending",
@@ -182,12 +187,16 @@ func (e *Engine) planPull(plan *OperationPlan) {
 		missing, _, err := e.pullCheckout(item)
 		switch {
 		case err != nil:
+			progress.done("blocked")
 			step.Checkpoint = "blocked"
 			step.Effect = err.Error()
 			plan.Blockers = append(plan.Blockers, fmt.Sprintf("repository %s pull preflight: %s", r.Name, err))
 		case missing:
+			progress.done("clone planned")
 			step.Phase = "clone"
 			step.Effect = "clone configured origin at " + r.Trunk
+		default:
+			progress.done("validated")
 		}
 		plan.Steps = append(plan.Steps, step)
 	}

@@ -80,6 +80,15 @@ func (e *Engine) Diff(m *Manifest, opts DiffOptions) (DiffReport, error) {
 			selected[name] = true
 		}
 	}
+	var names []string
+	if e.Progress != nil {
+		for _, r := range m.Repositories {
+			if len(selected) == 0 || selected[r.Repository.Name] {
+				names = append(names, r.Repository.Name)
+			}
+		}
+	}
+	progress := beginProgress(e.Progress, "diff", names)
 	var failures []error
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
@@ -87,7 +96,9 @@ func (e *Engine) Diff(m *Manifest, opts DiffOptions) (DiffReport, error) {
 			continue
 		}
 		item := DiffRepository{Name: r.Repository.Name, Path: r.Path, Base: r.Base, Files: []DiffFile{}, Commits: []DiffCommit{}, Untracked: []string{}}
+		progress.start(item.Name)
 		err := e.inspectDiff(m, r, opts, &item)
+		progress.finish(err, "inspected")
 		if err != nil {
 			item.Error = err.Error()
 			failures = append(failures, fmt.Errorf("%s: %w", item.Name, err))

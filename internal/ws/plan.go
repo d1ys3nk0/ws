@@ -40,17 +40,23 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 			plan.Blockers = append(plan.Blockers, err.Error())
 			return plan
 		}
+		progress := progressFor(e.Progress, "preview", repositories, canonicalName)
 		for _, repository := range repositories {
 			r := repository.repository
+			progress.start(r.Name)
 			step := PlanStep{Phase: "push", Repository: r.Name, Target: repository.path, Effect: "publish local trunk " + r.Trunk, Checkpoint: "pending"}
 			_, destination, err := pushTarget(repository)
 			switch {
 			case err != nil:
 				plan.Blockers = append(plan.Blockers, fmt.Sprintf("repository %s push: %s", r.Name, err))
 				step.Checkpoint = "blocked"
+				progress.done("blocked")
 			case destination == "":
 				step.Effect = "skip: no origin remote"
 				step.Checkpoint = "skipped"
+				progress.done("skipped")
+			default:
+				progress.done("validated")
 			}
 			plan.Steps = append(plan.Steps, step)
 		}
@@ -135,11 +141,15 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 		if err := e.ensureCurrentSelection(m); err != nil {
 			plan.Blockers = append(plan.Blockers, err.Error())
 		}
+		progress := progressFor(e.Progress, "preview", states, stateName)
 		for i := range states {
 			r := &states[i]
+			progress.start(r.Repository.Name)
 			if r.Removed {
+				progress.done("skipped")
 				continue
 			}
+			before := len(plan.Blockers)
 			if !r.Owned && command != "drop" {
 				plan.Blockers = append(plan.Blockers, "repository "+r.Repository.Name+": finish creation before this operation")
 			}
@@ -176,6 +186,7 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 					plan.Blockers = append(plan.Blockers, fmt.Sprintf("repository %s: local trunk advanced; run ws refresh %s", r.Repository.Name, workspaceSelector(m)))
 				}
 			}
+			progress.preview(before, plan.Blockers)
 		}
 	}
 	switch command {
@@ -194,8 +205,11 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 				plan.Blockers = append(plan.Blockers, err.Error())
 			}
 		} else {
+			progress := progressFor(e.Progress, "preview", states, stateName)
 			for i := range states {
 				r := &states[i]
+				progress.start(r.Repository.Name)
+				before := len(plan.Blockers)
 				if r.Owned {
 					if err := e.owned(m, r); err != nil {
 						plan.Blockers = append(plan.Blockers, err.Error())
@@ -203,6 +217,7 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 				} else if _, err := localBaseline(r); err != nil {
 					plan.Blockers = append(plan.Blockers, err.Error())
 				}
+				progress.preview(before, plan.Blockers)
 			}
 		}
 		for _, r := range states {
@@ -292,7 +307,10 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 
 	case "refresh":
 		ordered := append(append([]RepoState{}, states[1:]...), states[0])
+		progress := progressFor(e.Progress, "check trunks", ordered, stateName)
 		for _, r := range ordered {
+			progress.start(r.Repository.Name)
+			before := len(plan.Blockers)
 			if err := validateOrigin(r.Origin, r.Repository); err != nil {
 				plan.Blockers = append(plan.Blockers, err.Error())
 			}
@@ -300,16 +318,22 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 				plan.Blockers = append(plan.Blockers, err.Error())
 			}
 			add(r, "refresh", r.Path, "merge local trunk "+r.Repository.Trunk+" into managed workspace", "pending")
+			progress.preview(before, plan.Blockers)
 		}
 	default:
+		progress := progressFor(e.Progress, "preview", states, stateName)
 		for _, r := range states {
+			progress.start(r.Repository.Name)
 			if command == "bootstrap" {
 				if _, err := os.Stat(r.Origin); os.IsNotExist(err) {
 					add(r, "clone", r.Origin, "clone configured origin at "+r.Repository.Trunk, "pending")
+					progress.done("clone planned")
 					continue
 				}
 			}
-			if err := validateOrigin(r.Origin, r.Repository); err != nil {
+			err := validateOrigin(r.Origin, r.Repository)
+			progress.finish(err, "validated")
+			if err != nil {
 				plan.Blockers = append(plan.Blockers, err.Error())
 			}
 			effect := map[string]string{"bootstrap": "validate existing origin", "fetch": "fetch remote trunk into cached origin/" + r.Repository.Trunk}[command]

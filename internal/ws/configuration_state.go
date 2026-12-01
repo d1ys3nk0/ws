@@ -243,8 +243,11 @@ func (e *Engine) AdoptConfiguration(selector, context string) (ConfigurationAdop
 		resetForRefresh := false
 		resetForSource := false
 		if m.State == StateMerging {
+			progress := progressFor(e.Progress, "check revisions", m.Repositories, stateName)
+			defer progress.failActive()
 			for i := range m.Repositories {
 				r := &m.Repositories[i]
+				progress.start(r.Repository.Name)
 				target, err := localBaseline(r)
 				if err != nil {
 					return err
@@ -267,7 +270,11 @@ func (e *Engine) AdoptConfiguration(selector, context string) (ConfigurationAdop
 						resetForSource = true
 					}
 				}
-
+				if target != r.Base {
+					progress.done("target changed")
+				} else {
+					progress.done("inspected")
+				}
 			}
 			if resetForRefresh || resetForSource {
 				for _, r := range m.Repositories {

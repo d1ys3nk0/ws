@@ -23,6 +23,10 @@ type CloneResult struct {
 }
 
 func Clone(cwd, remote, destination string) (CloneResult, error) {
+	return CloneWithProgress(cwd, remote, destination, nil)
+}
+
+func CloneWithProgress(cwd, remote, destination string, report ProgressFunc) (CloneResult, error) {
 	result := CloneResult{Repositories: []CloneRepository{}}
 	if destination == "" {
 		destination = cloneBasename(remote, isLocalBundle(cwd, remote))
@@ -34,11 +38,15 @@ func Clone(cwd, remote, destination string) (CloneResult, error) {
 	if !filepath.IsAbs(root) {
 		root = cwd + string(filepath.Separator) + root
 	}
-	if err := cloneRoot(cwd, remote, destination); err != nil {
+	progress := beginProgress(report, "clone", []string{"root"})
+	progress.start("root")
+	err := cloneRoot(cwd, remote, destination)
+	progress.finish(err, "cloned")
+	if err != nil {
 		return result, err
 	}
 	result.Root = root
-	root, err := filepath.EvalSymlinks(root)
+	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return result, err
 	}
@@ -60,7 +68,7 @@ func Clone(cwd, remote, destination string) (CloneResult, error) {
 	if err != nil {
 		return result, failure("configuration", "", fmt.Errorf("%s: %w", configPath, err))
 	}
-	err = bootstrap(root, config, func(repository CloneRepository) {
+	err = bootstrap(root, config, report, true, func(repository CloneRepository) {
 		result.Repositories = append(result.Repositories, repository)
 	})
 	if err != nil {
@@ -120,14 +128,25 @@ func cloneBasename(remote string, bundle bool) string {
 	return strings.Join(strings.FieldsFunc(name, func(r rune) bool { return r <= ' ' }), " ")
 }
 
-func bootstrap(root string, config Config, report func(CloneRepository)) error {
+func bootstrap(root string, config Config, progressReport ProgressFunc, rootCloned bool, report func(CloneRepository)) error {
 	ordered, err := config.Order()
 	if err != nil {
 		return err
 	}
+	rows := ordered
+	if rootCloned {
+		rows = append([]Repository{{Name: "root"}}, ordered...)
+	}
+	progress := progressFor(progressReport, "bootstrap", rows, configuredName)
+	if rootCloned {
+		progress.start("root")
+		progress.done("cloned")
+	}
 	for _, r := range ordered {
+		progress.start(r.Name)
 		path := filepath.Join(root, r.Path)
 		outcome, err := bootstrapRepository(root, r, path)
+		progress.finish(err, outcome)
 		if err != nil {
 			return fmt.Errorf("repository %s bootstrap: %w", r.Name, err)
 		}

@@ -176,7 +176,17 @@ func TestPushStopsAtInvalidCheckoutOrDestination(t *testing.T) {
 			rootRemote := remoteURL(t, e.Root)
 			rootBefore := remoteBranches(t, rootRemote)
 
+			var transitions []string
+			e.Progress = func(update ProgressUpdate) {
+				if update.Repository != "" {
+					transitions = append(transitions, update.Repository+" "+update.State)
+				}
+			}
 			_, err := e.Push()
+			wantTransitions := []string{"repo0 running", "repo0 pushed", "repo1 running", "repo1 skipped", "repo2 running", "repo2 failed"}
+			if !slices.Equal(transitions, wantTransitions) {
+				t.Fatalf("live transitions = %v, want %v", transitions, wantTransitions)
+			}
 			var result *PublicationError
 			if !errors.As(err, &result) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected push failure containing %q, got %v", tc.want, err)

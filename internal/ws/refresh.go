@@ -16,8 +16,11 @@ func (e *Engine) Refresh(m *Manifest) error {
 		return fmt.Errorf("workspace %s is not ready or recoverable-refresh", workspaceSelector(m))
 	}
 	// Validate every canonical checkout before recording or applying refresh.
+	preflight := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer preflight.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		preflight.start(r.Repository.Name)
 		if err := validateOrigin(r.Origin, r.Repository); err != nil {
 			return err
 		}
@@ -27,6 +30,7 @@ func (e *Engine) Refresh(m *Manifest) error {
 		if err := e.owned(m, r); err != nil {
 			return err
 		}
+		preflight.done("validated")
 	}
 	if m.State == "ready" {
 		m.State = "refreshing"
@@ -121,15 +125,20 @@ func (e *Engine) Refresh(m *Manifest) error {
 		}
 		return nil
 	}
+	progress := childFirstProgress(e.Progress, "refresh", m.Repositories)
+	defer progress.failActive()
 	refreshOne := func(r *RepoState) error {
+		progress.start(r.Repository.Name)
 		baseBefore, sourceBefore := r.Base, r.Source
 		if err := refreshRepository(r); err != nil {
 			return err
 		}
 		if r.Base == baseBefore {
+			progress.done("already current")
 			e.logOperationOutcome("refresh", r.Repository.Name, r.Path, "", "already current", LogSuccess, " at base %s; source %s", abbreviateRevision(r.Base), abbreviateRevision(r.Source))
 			return nil
 		}
+		progress.done("updated")
 		e.logOperationOutcome("refresh", r.Repository.Name, r.Path, "", "updated", LogChanged, " base %s -> %s; source %s -> %s", abbreviateRevision(baseBefore), abbreviateRevision(r.Base), abbreviateRevision(sourceBefore), abbreviateRevision(r.Source))
 		return nil
 	}

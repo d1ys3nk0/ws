@@ -204,7 +204,24 @@ func (e *Engine) TreeManifest(manifest *Manifest) (TreeReport, error) {
 			selected[repository.Repository.Name] = repository
 		}
 	}
+	var names []string
+	if e.Progress != nil {
+		names = []string{"root"}
+		for _, repository := range e.Config.Children {
+			names = append(names, repository.Name)
+		}
+	}
+	progress := beginProgress(e.Progress, "inspect trees", names)
+	appendResult := func(row TreeRepository) {
+		report.Repositories = append(report.Repositories, row)
+		if row.TreeState == "error" {
+			progress.done("failed")
+		} else {
+			progress.done(row.TreeState)
+		}
+	}
 	appendRepository := func(name, relativePath, trunk string) {
+		progress.start(name)
 		path := e.Root
 		branchTarget := "refs/remotes/origin/"
 		cached := true
@@ -226,13 +243,13 @@ func (e *Engine) TreeManifest(manifest *Manifest) (TreeReport, error) {
 				} else if state.Removed {
 					label = "removed"
 				}
-				report.Repositories = append(report.Repositories, TreeRepository{Name: name, Path: path, TreeState: label, SyncState: label})
+				appendResult(TreeRepository{Name: name, Path: path, TreeState: label, SyncState: label})
 				return
 			}
 			path = state.Path
 			if _, statErr := os.Stat(path); statErr == nil {
 				if ownershipErr := e.owned(manifest, &state); ownershipErr != nil {
-					report.Repositories = append(report.Repositories, TreeRepository{Name: name, Path: path, Available: true, TreeState: "error", SyncState: "error", Detail: ownershipErr.Error()})
+					appendResult(TreeRepository{Name: name, Path: path, Available: true, TreeState: "error", SyncState: "error", Detail: ownershipErr.Error()})
 					return
 				}
 			}
@@ -247,7 +264,7 @@ func (e *Engine) TreeManifest(manifest *Manifest) (TreeReport, error) {
 				item.SyncTarget = "origin/" + current
 			}
 		}
-		report.Repositories = append(report.Repositories, inspectTreeRepository(item, target))
+		appendResult(inspectTreeRepository(item, target))
 	}
 	appendRepository("root", "", e.Config.Root.Trunk)
 	for _, repository := range e.Config.Children {

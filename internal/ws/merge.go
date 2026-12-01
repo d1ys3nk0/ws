@@ -54,13 +54,18 @@ func (e *Engine) Drop(m *Manifest) error {
 	if m.State == "refreshing" {
 		return fmt.Errorf("workspace refresh is incomplete; run ws refresh from %s", m.Workspace)
 	}
+	preflight := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer preflight.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		preflight.start(r.Repository.Name)
 		if r.Removed || !r.Owned {
+			preflight.done("skipped")
 			continue
 		}
 		if r.Intent == "remove" {
 			if _, err := os.Lstat(r.Path); os.IsNotExist(err) {
+				preflight.done("already removed")
 				continue
 			}
 		}
@@ -88,17 +93,24 @@ func (e *Engine) Drop(m *Manifest) error {
 				return fmt.Errorf("repository %s: source changed after merge", r.Repository.Name)
 			}
 		}
+		preflight.done("validated")
 	}
 	if e.Force && len(m.Backups) == 0 {
+		backup := progressFor(e.Progress, "back up", m.Repositories, stateName)
+		defer backup.failActive()
 		for i := range m.Repositories {
 			r := &m.Repositories[i]
+			backup.start(r.Repository.Name)
 			if !r.Removed && r.Owned {
 				if _, err := os.Lstat(r.Path); err == nil {
 					if err = e.backup("drop", r.Path, r.Repository.Name, m); err != nil {
 						return err
 					}
+					backup.done("backed up")
+					continue
 				}
 			}
+			backup.done("skipped")
 		}
 	}
 	m.State = "dropping"
@@ -107,6 +119,9 @@ func (e *Engine) Drop(m *Manifest) error {
 	}
 	root := &m.Repositories[0]
 	if root.Owned && !root.Removed {
+		gate := beginProgress(e.Progress, HookDropBefore, []string{"root"})
+		defer gate.failActive()
+		gate.start("root")
 		if err := e.hooks(m, root, HookDropBefore); err != nil {
 			return err
 		}
@@ -126,10 +141,15 @@ func (e *Engine) Drop(m *Manifest) error {
 				return fmt.Errorf("repository root: workspace drop hook changed committed source; preserve work before cleanup")
 			}
 		}
+		gate.done("ready")
 	}
+	progress := reverseProgress(e.Progress, "release worktrees", m.Repositories)
+	defer progress.failActive()
 	for i := len(m.Repositories) - 1; i >= 1; i-- {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if !r.Owned {
+			progress.done("skipped")
 			continue
 		}
 		if !r.Removed {
@@ -168,7 +188,9 @@ func (e *Engine) Drop(m *Manifest) error {
 		if err := e.hooksAt(m, r, HookDropAfter, r.Origin, false); err != nil {
 			return err
 		}
+		progress.done("released")
 	}
+	progress.start("root")
 	if root.Owned && root.CheckoutCustody != "external" && !root.Removed {
 		if err := e.removeOne("drop", m, root); err != nil {
 			return err
@@ -184,17 +206,28 @@ func (e *Engine) Drop(m *Manifest) error {
 			return err
 		}
 	}
+	if root.Owned {
+		progress.done("released")
+	} else {
+		progress.done("skipped")
+	}
 	m.State = "dropped"
 	return e.store.save(m)
 }
 
 func (e *Engine) removeAll(operation string, m *Manifest) error {
+	progress := reverseProgress(e.Progress, "release worktrees", m.Repositories)
+	defer progress.failActive()
 	for i := len(m.Repositories) - 1; i >= 0; i-- {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if r.Owned && r.CheckoutCustody != "external" && !r.Removed {
 			if err := e.removeOne(operation, m, r); err != nil {
 				return err
 			}
+			progress.done("removed")
+		} else {
+			progress.done("skipped")
 		}
 	}
 	return nil
@@ -468,9 +501,13 @@ func (e *Engine) Plan(command string, m *Manifest) OperationPlan {
 
 func (e *Engine) preflight(m *Manifest) (errOut error) {
 	defer classify(&errOut, "preflight", "")
+	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if r.Removed || r.Merged {
+			progress.done("skipped")
 			continue
 		}
 		if !r.Owned {
@@ -493,6 +530,7 @@ func (e *Engine) preflight(m *Manifest) (errOut error) {
 				if err := e.store.save(m); err != nil {
 					return err
 				}
+				progress.done("already applied")
 				e.logOperationOutcome("merge", r.Repository.Name, r.Origin, "", "applied", LogChanged, " trunk %s %s -> %s", r.Repository.Trunk, abbreviateRevision(r.TargetBefore), abbreviateRevision(r.Target))
 				continue
 			}
@@ -514,15 +552,20 @@ func (e *Engine) preflight(m *Manifest) (errOut error) {
 		if target != r.Base {
 			return fmt.Errorf("repository %s: target advanced from recorded base; run ws refresh %s", r.Repository.Name, workspaceSelector(m))
 		}
+		progress.done("validated")
 	}
 	return nil
 }
 
 func (e *Engine) freezeMerge(m *Manifest) error {
 	unchanged := []*RepoState{}
+	progress := progressFor(e.Progress, "prepare integration", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if r.Merged || r.Intent == "merge" {
+			progress.done("already prepared")
 			continue
 		}
 		source, err := head(r.Path)
@@ -552,6 +595,7 @@ func (e *Engine) freezeMerge(m *Manifest) error {
 		if tree == existing {
 			r.Target, r.Merged, r.Intent = target, true, ""
 			unchanged = append(unchanged, r)
+			progress.done("unchanged")
 			continue
 		}
 		message, err := squashCommitMessage(r.Origin, m.MergeMessage, source, target)
@@ -563,6 +607,7 @@ func (e *Engine) freezeMerge(m *Manifest) error {
 			return err
 		}
 		r.MergeCommit, r.Intent = commit, "merge"
+		progress.done("prepared")
 	}
 	if err := e.store.save(m); err != nil {
 		return err
@@ -694,21 +739,19 @@ func (e *Engine) Merge(m *Manifest, messages ...string) error {
 			return err
 		}
 	}
-	root := &m.Repositories[0]
 	if m.State == "merging" {
-		if err := e.checkPendingSource(m, root); err != nil {
-			return err
-		}
-		if err := e.hooks(m, root, HookMergeBefore); err != nil {
-			return err
-		}
-		for i := 1; i < len(m.Repositories); i++ {
-			if err := e.checkPendingSource(m, &m.Repositories[i]); err != nil {
+		gates := progressFor(e.Progress, HookMergeBefore, m.Repositories, stateName)
+		defer gates.failActive()
+		for i := range m.Repositories {
+			r := &m.Repositories[i]
+			gates.start(r.Repository.Name)
+			if err := e.checkPendingSource(m, r); err != nil {
 				return err
 			}
-			if err := e.hooks(m, &m.Repositories[i], HookMergeBefore); err != nil {
+			if err := e.hooks(m, r, HookMergeBefore); err != nil {
 				return err
 			}
+			gates.done("ready")
 		}
 		if err := e.preflight(m); err != nil {
 			return err
@@ -716,13 +759,22 @@ func (e *Engine) Merge(m *Manifest, messages ...string) error {
 		if err := e.freezeMerge(m); err != nil {
 			return err
 		}
-		for i := 1; i < len(m.Repositories); i++ {
-			if err := e.applyMerge(m, &m.Repositories[i]); err != nil {
+		integration := childFirstProgress(e.Progress, "integrate trunks", m.Repositories)
+		for i := 1; i <= len(m.Repositories); i++ {
+			r := &m.Repositories[i%len(m.Repositories)]
+			integration.start(r.Repository.Name)
+			outcome := "applied"
+			if r.Merged {
+				outcome = "already integrated"
+				if r.Target == r.Base {
+					outcome = "unchanged"
+				}
+			}
+			err := e.applyMerge(m, r)
+			integration.finish(err, outcome)
+			if err != nil {
 				return err
 			}
-		}
-		if err := e.applyMerge(m, root); err != nil {
-			return err
 		}
 		m.State = "merge-finalizing"
 		if m.Keep {
@@ -745,8 +797,11 @@ func (e *Engine) Cleanup(m *Manifest) error {
 	if m.State != "integrated" && !(m.State == "merge-finalizing" && m.Keep) {
 		return fmt.Errorf("managed workspace has no retained integration awaiting cleanup")
 	}
+	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
+	defer progress.failActive()
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
+		progress.start(r.Repository.Name)
 		if err := validateOrigin(r.Origin, r.Repository); err != nil {
 			return err
 		}
@@ -759,6 +814,7 @@ func (e *Engine) Cleanup(m *Manifest) error {
 		if !r.Removed {
 			if r.Intent == "remove" {
 				if _, err := os.Stat(r.Path); os.IsNotExist(err) {
+					progress.done("already removed")
 					continue
 				}
 			}
@@ -776,6 +832,7 @@ func (e *Engine) Cleanup(m *Manifest) error {
 				return fmt.Errorf("repository %s source changed after integration", r.Repository.Name)
 			}
 		}
+		progress.done("validated")
 	}
 	m.State = "merge-finalizing"
 	if err := e.store.save(m); err != nil {
@@ -785,24 +842,30 @@ func (e *Engine) Cleanup(m *Manifest) error {
 }
 
 func (e *Engine) finalizeMerge(m *Manifest) error {
-	root := &m.Repositories[0]
 	if err := e.removeAll("merge", m); err != nil {
 		return err
 	}
+	root := &m.Repositories[0]
 	if root.CheckoutCustody == "external" && !root.Removed {
-		if err := e.releaseExternalRoot(m, root); err != nil {
+		release := beginProgress(e.Progress, "release root", []string{"root"})
+		release.start("root")
+		err := e.releaseExternalRoot(m, root)
+		release.finish(err, "released")
+		if err != nil {
 			return err
 		}
 	}
-	for i := 1; i < len(m.Repositories); i++ {
-		if m.Repositories[i].Owned {
-			if err := e.hooksAt(m, &m.Repositories[i], HookMergeAfter, m.Repositories[i].Origin, false); err != nil {
-				return err
-			}
+	progress := childFirstProgress(e.Progress, HookMergeAfter, m.Repositories)
+	for i := 1; i <= len(m.Repositories); i++ {
+		r := &m.Repositories[i%len(m.Repositories)]
+		progress.start(r.Repository.Name)
+		if !r.Owned {
+			progress.done("skipped")
+			continue
 		}
-	}
-	if root.Owned {
-		if err := e.hooksAt(m, root, HookMergeAfter, root.Origin, false); err != nil {
+		err := e.hooksAt(m, r, HookMergeAfter, r.Origin, false)
+		progress.finish(err, "complete")
+		if err != nil {
 			return err
 		}
 	}

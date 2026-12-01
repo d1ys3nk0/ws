@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, output func(any) error) (bool, error) {
+func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, output func(any) error, clearProgress func()) (bool, error) {
 	switch command {
 	case "add", "diff", "publish", "export", "restore", "cleanup":
 	default:
@@ -54,6 +54,7 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		if err != nil {
 			return true, err
 		}
+		clearProgress()
 		return true, renderJSON(os.Stdout, snapshot)
 	}
 	if o.dry {
@@ -96,6 +97,7 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		}
 		return nil
 	})
+	clearProgress()
 	if command == "cleanup" && !o.noCD && !o.json && m != nil && withinPath(cwd, m.Workspace) {
 		if _, statErr := os.Stat(cwd); os.IsNotExist(statErr) {
 			if navErr := navigate(e.Root); err == nil {
