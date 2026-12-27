@@ -3,6 +3,7 @@ package verify
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // ValidateCheck validates the parameters of a declarative check.
@@ -126,51 +128,59 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 	if err := ValidateCheck(c); err != nil {
 		return nil, err
 	}
+	info, err := os.Stat(target.Path)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("target is not a directory: %s", target.Path)
+	}
 	var findings []Finding
 	add := func(p, m string) { findings = append(findings, Finding{Path: p, Message: m}) }
 	if c.Type == "repository-path" {
 		if !regexp.MustCompile(c.Pattern).MatchString(target.RelativePath) {
-			add(target.RelativePath, "repository path does not match pattern")
+			add(".", "repository path does not match pattern")
 		}
 		return findings, nil
 	}
 	var entries []string
-	err := filepath.WalkDir(target.Path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if p == target.Path {
-			return nil
-		}
-		rel, e := filepath.Rel(target.Path, p)
-		if e != nil {
-			return e
-		}
-		rel = filepath.ToSlash(rel)
-		for _, boundary := range target.Boundaries {
-			if rel == boundary {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
+	err = nil
+	if c.Type != "git-tracked" && c.Type != "git-untracked" {
+		err = filepath.WalkDir(target.Path, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if p == target.Path {
 				return nil
 			}
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if d.IsDir() {
-			if d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
-				return filepath.SkipDir
-			} else if !os.IsNotExist(e) {
+			rel, e := filepath.Rel(target.Path, p)
+			if e != nil {
 				return e
 			}
-		}
-		entries = append(entries, rel)
-		return nil
-	})
+			rel = filepath.ToSlash(rel)
+			for _, boundary := range target.Boundaries {
+				if rel == boundary {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				entries = append(entries, rel)
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
+					return filepath.SkipDir
+				} else if !os.IsNotExist(e) {
+					return e
+				}
+			}
+			entries = append(entries, rel)
+			return nil
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +249,24 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 					add(p, "path does not match pattern")
 				}
 			case "file-content", "file-contains-lines":
-				b, e := os.ReadFile(filepath.Join(target.Path, filepath.FromSlash(p)))
+				root, e := os.OpenRoot(target.Path)
+				if e != nil {
+					return nil, e
+				}
+				f, e := root.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+				if e != nil {
+					root.Close()
+					return nil, e
+				}
+				stat, e := f.Stat()
+				if e != nil || !stat.Mode().IsRegular() {
+					f.Close()
+					root.Close()
+					return nil, fmt.Errorf("not a regular file: %s", p)
+				}
+				b, e := io.ReadAll(f)
+				f.Close()
+				root.Close()
 				if e != nil {
 					return nil, e
 				}
@@ -265,8 +292,10 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 			}
 		}
 	case "git-tracked", "git-untracked":
-		cmd := exec.Command("git", "ls-files", "-z")
-		cmd.Dir = target.Path
+		cmd, err := gitCommand(target.Path, "ls-files", "-z")
+		if err != nil {
+			return nil, err
+		}
 		output, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("git index inspection: %w", err)
@@ -276,14 +305,7 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 			if name == "" {
 				continue
 			}
-			blocked := false
-			for _, b := range target.Boundaries {
-				if name == b || strings.HasPrefix(name, b+"/") {
-					blocked = true
-					break
-				}
-			}
-			if !blocked && !matches(c.Exclude, name) {
+			if !matches(c.Exclude, name) {
 				tracked = append(tracked, name)
 			}
 		}
@@ -305,11 +327,22 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 		for _, pattern := range c.Paths {
 			names := selected([]string{pattern})
 			if !hasMeta(pattern) && len(names) == 0 && !matches(c.Exclude, pattern) {
-				names = []string{pattern}
+				blocked := false
+				for _, boundary := range target.Boundaries {
+					if pattern == boundary || strings.HasPrefix(pattern, boundary+"/") {
+						blocked = true
+						break
+					}
+				}
+				if !blocked {
+					names = []string{pattern}
+				}
 			}
 			for _, p := range names {
-				cmd := exec.Command("git", "check-ignore", "-q", "--", p)
-				cmd.Dir = target.Path
+				cmd, err := gitCommand(target.Path, "check-ignore", "-q", "--", p)
+				if err != nil {
+					return nil, err
+				}
 				e := cmd.Run()
 				status := 0
 				if e != nil {
@@ -319,7 +352,7 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 						return nil, e
 					}
 				}
-				if status > 1 {
+				if status != 0 && status != 1 {
 					return nil, fmt.Errorf("git ignore inspection failed for %s", p)
 				}
 				if status != 0 {
@@ -329,4 +362,18 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 		}
 	}
 	return findings, nil
+}
+
+func gitCommand(dir string, args ...string) (*exec.Cmd, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return nil, fmt.Errorf("target has no Git repository: %w", err)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GIT_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	return cmd, nil
 }

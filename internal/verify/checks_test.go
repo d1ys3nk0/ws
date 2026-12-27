@@ -97,3 +97,46 @@ func TestDeletedTrackedPathStillAppearsInIndex(t *testing.T) {
 		t.Fatalf("index entry omitted: %+v", findings)
 	}
 }
+
+func TestAbsentDetectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(root, "forbidden")); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := RunCheck(Check{Type: "paths-absent", Paths: []string{"forbidden"}}, Target{Path: root})
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings=%v err=%v", findings, err)
+	}
+}
+
+func TestGitIndexIncludesRegisteredChild(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"add", "repositories/child/file"}} {
+		if args[0] == "add" {
+			os.MkdirAll(filepath.Join(dir, "repositories/child"), 0755)
+			os.WriteFile(filepath.Join(dir, "repositories/child/file"), []byte("x"), 0644)
+		}
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if b, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("%s: %v", b, e)
+		}
+	}
+	got, err := RunCheck(Check{Type: "git-untracked", Paths: []string{"repositories/**"}}, Target{Path: dir, Boundaries: []string{"repositories/child"}})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+}
+func TestGitDoesNotDiscoverParentRepository(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = dir
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(dir, "child")
+	os.Mkdir(child, 0755)
+	if _, err := RunCheck(Check{Type: "git-tracked", Paths: []string{"x"}}, Target{Path: child}); err == nil {
+		t.Fatal("accepted parent repository")
+	}
+}

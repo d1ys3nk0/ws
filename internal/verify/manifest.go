@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -26,10 +27,28 @@ func LoadManifests(refs []ManifestRef) ([]Manifest, error) {
 			return nil, fmt.Errorf("invalid or duplicate rule set name %q", ref.Name)
 		}
 		names[ref.Name] = true
-		raw, err := os.ReadFile(ref.Path)
+		file, err := os.OpenFile(ref.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return nil, fmt.Errorf("rule set %s: %w", ref.Name, err)
 		}
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			file.Close()
+			return nil, fmt.Errorf("rule set %s: manifest must be a regular file", ref.Name)
+		}
+		raw, err := io.ReadAll(io.LimitReader(file, 4<<20+1))
+		file.Close()
+		if err != nil || len(raw) > 4<<20 {
+			return nil, fmt.Errorf("rule set %s: manifest cannot be read or exceeds size limit", ref.Name)
+		}
+		var node yaml.Node
+		if err := yaml.Unmarshal(raw, &node); err != nil {
+			return nil, err
+		}
+		if err := validateCheckNodes(&node); err != nil {
+			return nil, err
+		}
+
 		dec := yaml.NewDecoder(bytes.NewReader(raw))
 		dec.KnownFields(true)
 		var m Manifest
@@ -78,3 +97,31 @@ func LoadManifests(refs []ManifestRef) ([]Manifest, error) {
 }
 func (m Manifest) TrustDetails() TrustDetails { return ManifestTrustDetails(m.plan) }
 func (m Manifest) Trust() error               { return TrustManifest(m.plan) }
+
+// validateCheckNodes preserves field presence so empty parameters cannot bypass strict validation.
+func validateCheckNodes(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == "check" && node.Content[i+1].Kind == yaml.MappingNode {
+				c := node.Content[i+1]
+				fields := map[string]bool{}
+				for j := 0; j+1 < len(c.Content); j += 2 {
+					k, v := c.Content[j].Value, c.Content[j+1]
+					fields[k] = true
+					if (v.Kind == yaml.ScalarNode && (v.Value == "" || v.Tag == "!!null")) || (v.Kind == yaml.SequenceNode && len(v.Content) == 0) {
+						return fmt.Errorf("check parameter %s must not be empty", k)
+					}
+				}
+				if fields["path"] && fields["script"] {
+					return fmt.Errorf("check cannot specify both path and script")
+				}
+			}
+		}
+	}
+	for _, c := range node.Content {
+		if err := validateCheckNodes(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}

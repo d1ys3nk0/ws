@@ -46,3 +46,36 @@ func TestRunReportsExceptionsAndUnavailableTargets(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }
+
+func TestRepositoryPathExceptionUsesWorkspacePathOnce(t *testing.T) {
+	root := t.TempDir()
+	target := Target{Name: "child", Path: root, RelativePath: "repositories/child", Available: true}
+	m := Manifest{Prefix: "EXM", Rules: []Rule{{Code: "EXM-001", Severity: "error", Scope: "children", Check: Check{Type: "repository-path", Pattern: "^elsewhere"}}}}
+	r, err := Run(context.Background(), Request{Manifests: []Manifest{m}, Selected: []Target{target}, Exceptions: []Exception{{Code: "EXM-001", Path: "repositories/child", Reason: "allowed"}}})
+	if err != nil || len(r.Exceptions) != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestManifestRejectsPresentEmptyCheckParameter(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rules.yaml")
+	data := `version: 1
+name: example
+prefix: EXM
+rules:
+  - code: EXM-001
+    slug: python
+    description: Example
+    scope: root
+    check:
+      type: python
+      path: ""
+      script: "print('[]')"
+`
+	if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadManifests([]ManifestRef{{Name: "example", Path: p}}); err == nil {
+		t.Fatal("accepted empty path")
+	}
+}
