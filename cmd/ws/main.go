@@ -113,6 +113,9 @@ func run(args []string) (runErr error) {
 	if err != nil {
 		return &ws.Error{Code: "configuration", Err: err}
 	}
+	if command == "verify" || command == "rules" {
+		return runVerification(engine, workspace, command, arg, opts)
+	}
 	engine.Progress = reportProgress
 	progress.setWorkspace(engine.Root)
 	if progress != nil {
@@ -468,6 +471,15 @@ func requestsJSON(args []string) bool {
 
 func runMain(args []string) int {
 	if err := run(args); err != nil {
+		var vexit verificationExit
+		if errors.As(err, &vexit) {
+			return vexit.code
+		}
+		var vmessage verificationExitMessage
+		if errors.As(err, &vmessage) {
+			writeErrorStyled(os.Stderr, requestsJSON(args), vmessage.error, humanStyle{})
+			return 2
+		}
 		var incomplete incompleteResultError
 		if errors.As(err, &incomplete) {
 			return 1
@@ -475,6 +487,10 @@ func runMain(args []string) int {
 		jsonOutput := requestsJSON(args)
 		style := humanStyle{enabled: colorEnabled(parseRequestedColorMode(args), stderrIsTerminal(), jsonOutput)}
 		writeErrorStyled(os.Stderr, jsonOutput, err, style)
+		_, command, _, parseErr := parseArguments(args)
+		if parseErr == nil && (command == "verify" || command == "rules") {
+			return 2
+		}
 		return 1
 	}
 	return 0

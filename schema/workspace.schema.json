@@ -25,6 +25,29 @@
         "hooks": {"$ref": "#/$defs/hooks"}
       }
     },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["name", "path"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"},
+          "path": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["code", "path", "reason"],
+        "properties": {
+          "code": {"type": "string", "pattern": "^[A-Z]{3}-[0-9]{3,}$"},
+          "path": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    },
     "children": {
       "type": "array",
       "items": {"$ref": "#/$defs/child"}

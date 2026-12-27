@@ -50,11 +50,22 @@ type Repository struct {
 	DependsOn []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
 	Hooks     Hooks    `yaml:"hooks,omitempty" json:"-"`
 }
+type RuleSet struct {
+	Name string `yaml:"name" json:"name"`
+	Path string `yaml:"path" json:"path"`
+}
+type RuleException struct {
+	Code   string `yaml:"code" json:"code"`
+	Path   string `yaml:"path" json:"path"`
+	Reason string `yaml:"reason" json:"reason"`
+}
 type Config struct {
-	Version  int          `yaml:"version" json:"version"`
-	Runners  Runners      `yaml:"runners,omitempty" json:"runners"`
-	Root     Root         `yaml:"root" json:"root"`
-	Children []Repository `yaml:"children" json:"children"`
+	Rules      []RuleSet       `yaml:"rules,omitempty" json:"rules,omitempty"`
+	Exceptions []RuleException `yaml:"exceptions,omitempty" json:"exceptions,omitempty"`
+	Version    int             `yaml:"version" json:"version"`
+	Runners    Runners         `yaml:"runners,omitempty" json:"runners"`
+	Root       Root            `yaml:"root" json:"root"`
+	Children   []Repository    `yaml:"children" json:"children"`
 }
 
 func (c *Config) applyDefaults() {

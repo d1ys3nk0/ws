@@ -108,3 +108,11 @@ When stdout and stderr share an interactive terminal, repository commands show a
 ```sh
 task verify
 ```
+
+## Verify conventions
+
+Configure versioned rule sets in `workspace.yml`, then run `ws rules` to inspect
+them and `ws verify` to evaluate them. `ws verify --json` emits structured
+findings; `--select` and `--ignore` filter rule codes or prefixes. See
+[configuration](docs/configuration.md#executable-rules) for exceptions, target
+selection, and Python trust.

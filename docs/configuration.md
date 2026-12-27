@@ -46,3 +46,40 @@ For an adopted external root, Workspace Steward records the initial root `HEAD` 
 Workspace state records the selected repositories and executable hook definitions. Drift blocks lifecycle mutation until it is inspected and explicitly adopted with `ws recover <workspace-id> --adopt-config`. Repository identities, paths, origins, and trunks cannot be rebound through adoption.
 
 Active state from versions before 5 is mutation-incompatible and must be finished with the previous binary. Completed version 4 records remain read-only.
+
+## Executable rules
+
+Optional `rules` entries name versioned manifests. Relative paths resolve from
+this workspace root; absolute paths are also supported. Manifest files are read
+only by `ws verify` and `ws rules`, so an unavailable external manifest does
+not block lifecycle commands. The separate `schema/rules.schema.json` describes
+manifest structure.
+
+```yaml
+rules:
+  - name: conventions
+    path: tools/conventions/rules.yaml
+exceptions:
+  - code: CNV-001
+    path: docs/old-plan.md
+    reason: Preserved historical artifact.
+```
+
+Exceptions identify an exact workspace-relative path and require a reason.
+For a child, include its registered checkout path. `.` denotes the root.
+Use `ws rules` or `ws rules CNV-001` to inspect rules, and `ws verify --json`
+for structured results. `--select` and `--ignore` accept comma-separated rule
+codes or three-letter prefixes; `--only` and `--except` select child names.
+Unavailable selected checkouts cause exit 2, violations cause exit 1, and a
+completed verification without error-severity findings exits 0. Unselected
+repositories are listed separately.
+
+Python checks execute with the invoking user's permissions. Use a trusted, user-managed
+`PATH` for the Python and Git executables and keep user configuration outside the verified
+worktree. Review the manifest
+and referenced self-contained scripts, then authorize the displayed content digest
+with `ws rules trust conventions`. Trust is stored outside the repository and
+is invalidated by changes to covered content. Use `ws rules revoke conventions`
+to revoke it. Declarative checks do not require trust or Python. Filename, path and file-content
+checks inspect existing selected files; use a separate `paths-exist` rule when
+files must exist.
