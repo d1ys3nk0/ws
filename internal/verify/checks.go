@@ -128,7 +128,7 @@ func RunCheck(c Check, target Target) ([]Finding, error) {
 	if err := ValidateCheck(c); err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(target.Path)
+	info, err := os.Lstat(target.Path)
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("target is not a directory: %s", target.Path)
 	}

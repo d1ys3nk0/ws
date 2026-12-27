@@ -75,9 +75,14 @@ func (e *Engine) VerificationContext(cwd, only, except string) (string, []verify
 			return false
 		}
 		found, err := filepath.EvalSymlinks(top)
-		return err == nil && actual == found
+		return err == nil && actual == found && actual == filepath.Clean(p)
 	}
-	rootTarget := verify.Target{Name: "root", Path: root, RelativePath: ".", Root: true, Available: available(root)}
+	rootAvailable := available(root)
+	if inManaged {
+		state, ok := states["root"]
+		rootAvailable = rootAvailable && ok && !state.Removed && e.owned(managed, &state) == nil
+	}
+	rootTarget := verify.Target{Name: "root", Path: root, RelativePath: ".", Root: true, Available: rootAvailable}
 	for _, r := range cfg.Children {
 		rootTarget.Boundaries = append(rootTarget.Boundaries, filepath.ToSlash(r.Path))
 	}
@@ -89,7 +94,9 @@ func (e *Engine) VerificationContext(cwd, only, except string) (string, []verify
 		if inManaged {
 			state, ok := states[r.Name]
 			if !ok {
-				chosen = false
+				if only == "" {
+					chosen = false
+				}
 			} else {
 				target.Path = state.Path
 				target.Available = !state.Removed && state.Owned && available(state.Path) && filepath.Clean(state.Path) == filepath.Clean(filepath.Join(root, r.Path))

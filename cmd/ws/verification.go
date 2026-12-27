@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/d1ys3nk0/ws/internal/verify"
@@ -21,6 +22,12 @@ func splitSelectors(s string) []string {
 	return strings.Split(s, ",")
 }
 func runVerification(e *ws.Engine, cwd, command, arg string, o options) error {
+	if command == "rules" && arg == "revoke" {
+		if !regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`).MatchString(o.ruleActionName) {
+			return verificationExitMessage{fmt.Errorf("invalid rule set name %q", o.ruleActionName)}
+		}
+		return verify.RevokeManifest(o.ruleActionName)
+	}
 	root, manifests, registry, selected, exceptions, err := e.VerificationContext(cwd, o.only, o.except)
 	if err != nil {
 		return verificationExitMessage{err}
@@ -36,7 +43,7 @@ func runVerification(e *ws.Engine, cwd, command, arg string, o options) error {
 						return verify.RevokeManifest(m.Name)
 					}
 					d := m.TrustDetails()
-					fmt.Fprintf(os.Stderr, "Source: %s\nScripts: %s\nDigest: %s\nTrusted Python runs with your permissions. Trust this content? [y/N] ", d.Source, strings.Join(d.Scripts, ", "), d.Digest)
+					fmt.Fprintf(os.Stderr, "Source: %q\nScripts: %q\nDigest: %s\nTrusted Python runs with your permissions. Trust this content? [y/N] ", d.Source, d.Scripts, d.Digest)
 					if !stdinIsTerminal() {
 						return verificationExitMessage{fmt.Errorf("trust requires an interactive terminal")}
 					}

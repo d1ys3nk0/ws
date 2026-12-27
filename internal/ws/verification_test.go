@@ -40,3 +40,90 @@ func TestVerificationUsesManagedWorktreePolicyAndRegistry(t *testing.T) {
 		t.Fatal("rule configuration affected lifecycle drift")
 	}
 }
+
+func TestVerificationRejectsWrongManagedRootBranch(t *testing.T) {
+	e := fixture(t, 0)
+	m, err := e.Create("verify-custody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(m.Workspace, "workspace.yml")
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, []byte("\nrules:\n  - name: local\n    path: rules.yaml\n")...)
+	if err = os.WriteFile(config, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(m.Workspace, "rules.yaml"), "version: 1\nname: local\nprefix: LOC\nrules:\n  - code: LOC-001\n    slug: file\n    description: File exists\n    scope: root\n    check:\n      type: paths-exist\n      kind: file\n      paths: [readme]\n")
+	mustGit(t, m.Workspace, "checkout", "-b", "wrong-branch")
+	_, _, _, selected, _, err := e.VerificationContext(m.Workspace, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected[0].Available {
+		t.Fatal("accepted managed root with wrong branch")
+	}
+}
+
+func TestManagedExplicitUnselectedChildIsUnavailable(t *testing.T) {
+	e := fixture(t, 2)
+	m, err := e.CreateSelected("verify-partial", "repo0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(m.Workspace, "workspace.yml")
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, []byte("\nrules:\n  - name: local\n    path: rules.yaml\n")...)
+	if err = os.WriteFile(config, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(m.Workspace, "rules.yaml"), "version: 1\nname: local\nprefix: LOC\nrules:\n  - code: LOC-001\n    slug: file\n    description: File exists\n    scope: root\n    check:\n      type: paths-exist\n      kind: file\n      paths: [readme]\n")
+	_, _, _, selected, _, err := e.VerificationContext(m.Workspace, "repo1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 2 || selected[1].Name != "repo1" || selected[1].Available {
+		t.Fatalf("explicit target omitted or available: %+v", selected)
+	}
+	_, _, _, selected, _, err = e.VerificationContext(m.Workspace, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 2 || selected[1].Name != "repo0" {
+		t.Fatalf("default selection: %+v", selected)
+	}
+}
+
+func TestVerificationChecksExternalRootCustody(t *testing.T) {
+	e := fixture(t, 0)
+	external := filepath.Join(filepath.Dir(e.Root), "external-root")
+	mustGit(t, e.Root, "worktree", "add", "--detach", external, "HEAD")
+	m, err := e.CreateExisting("external-check", external, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(external, "workspace.yml")
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, []byte("\nrules:\n  - name: local\n    path: rules.yaml\n")...)
+	if err = os.WriteFile(config, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(external, "rules.yaml"), "version: 1\nname: local\nprefix: LOC\nrules:\n  - code: LOC-001\n    slug: file\n    description: File exists\n    scope: root\n    check:\n      type: paths-exist\n      kind: file\n      paths: [readme]\n")
+	_, _, _, selected, _, err := e.VerificationContext(m.Workspace, "", "")
+	if err != nil || !selected[0].Available {
+		t.Fatalf("valid external root: %+v %v", selected, err)
+	}
+	mustGit(t, external, "checkout", "-b", "wrong-external")
+	_, _, _, selected, _, err = e.VerificationContext(m.Workspace, "", "")
+	if err != nil || selected[0].Available {
+		t.Fatalf("wrong branch: %+v %v", selected, err)
+	}
+}

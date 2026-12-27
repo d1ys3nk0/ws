@@ -45,3 +45,38 @@ func TestVerifyMissingConfigurationIsExplicit(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestRevokeWithoutManifestAndVerifyParseFailure(t *testing.T) {
+	root := cliWorkspace(t)
+	if err := os.WriteFile(filepath.Join(root, "workspace.yml"), []byte("version: 1\nroot:\n  trunk: main\nchildren: []\nrules:\n  - name: sample\n    path: missing.yaml\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := runOutput(t, "--workspace", root, "rules", "revoke", "sample"); err != nil {
+		t.Fatalf("revoke missing manifest: %v", err)
+	}
+	if got := runMain([]string{"--workspace", root, "verify", "--no-such-option"}); got != 2 {
+		t.Fatalf("exit %d, want 2", got)
+	}
+}
+
+func TestTrustDisplayQuotesControlCharacters(t *testing.T) {
+	root := cliWorkspace(t)
+	name := "rules\nforged.yaml"
+	config := "version: 1\nroot:\n  trunk: main\nchildren: []\nrules:\n  - name: sample\n    path: \"rules\\nforged.yaml\"\n"
+	manifest := "version: 1\nname: sample\nprefix: ABC\nrules:\n  - code: ABC-001\n    slug: required\n    description: Required file\n    scope: root\n    check:\n      type: paths-exist\n      kind: file\n      paths: [required]\n"
+	if err := os.WriteFile(filepath.Join(root, "workspace.yml"), []byte(config), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, name), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldTerminal, oldInput := stdinIsTerminal, commandInput
+	stdinIsTerminal = func() bool { return true }
+	commandInput = strings.NewReader("n\n")
+	defer func() { stdinIsTerminal = oldTerminal; commandInput = oldInput }()
+	_, stderr, _ := runCapturedOutput(t, "--workspace", root, "rules", "trust", "sample")
+	if !strings.Contains(stderr, `rules\nforged.yaml`) || strings.Contains(stderr, "rules\nforged.yaml") {
+		t.Fatalf("unescaped trust display %q", stderr)
+	}
+}

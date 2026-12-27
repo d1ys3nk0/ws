@@ -488,7 +488,7 @@ func runMain(args []string) int {
 		style := humanStyle{enabled: colorEnabled(parseRequestedColorMode(args), stderrIsTerminal(), jsonOutput)}
 		writeErrorStyled(os.Stderr, jsonOutput, err, style)
 		_, command, _, parseErr := parseArguments(args)
-		if parseErr == nil && (command == "verify" || command == "rules") {
+		if (parseErr == nil && (command == "verify" || command == "rules")) || (parseErr != nil && verificationCommand(args)) {
 			return 2
 		}
 		return 1
@@ -498,4 +498,18 @@ func runMain(args []string) int {
 
 func main() {
 	os.Exit(runMain(os.Args[1:]))
+}
+
+// verificationCommand recognizes the command even when flag parsing failed.
+func verificationCommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "verify" || arg == "rules" {
+			return true
+		}
+		if arg == "--workspace" || arg == "--color" {
+			i++
+		}
+	}
+	return false
 }

@@ -140,3 +140,14 @@ func TestGitDoesNotDiscoverParentRepository(t *testing.T) {
 		t.Fatal("accepted parent repository")
 	}
 }
+
+func TestCheckRejectsSymlinkRoot(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunCheck(Check{Type: "paths-exist", Kind: "file", Paths: []string{"x"}}, Target{Path: link}); err == nil {
+		t.Fatal("accepted symlink target")
+	}
+}
