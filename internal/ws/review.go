@@ -55,8 +55,11 @@ func validateReviews(p *persistedManifest) error {
 			review.State != "merged" || review.Verification != "verified") {
 			return fmt.Errorf("invalid review integration proof for %s", name)
 		}
-		if retained && (review.IntegratedRevision == "" || review.SourceRevision != repo.Source || review.SourceRevision != p.Published[name]) {
+		if retained && (review.SourceRevision != repo.Source || review.SourceRevision != p.Published[name]) {
 			return fmt.Errorf("retained integration disagrees with the verified review for %s", name)
+		}
+		if p.State == StateRemoteFinalizing && review.IntegratedRevision == "" {
+			return fmt.Errorf("retained cleanup is missing a verified review for %s", name)
 		}
 	}
 	return nil
@@ -352,25 +355,17 @@ func (e *Engine) PublishReviewPlan(m *Manifest) OperationPlan {
 	return plan
 }
 
-func reviewRefreshManifest(m *Manifest) (*Manifest, bool) {
+func reviewRefreshManifest(m *Manifest) *Manifest {
 	if m.State != StateRemoteIntegrated {
-		return m, false
+		return m
 	}
-	for i := range m.Repositories {
-		r := &m.Repositories[i]
-		sha, err := git(r.Origin, "rev-parse", "--verify", remoteProofRef(m, r)+"^{commit}")
-		if err != nil || sha != r.Target {
-			// A damaged local proof can be recreated only from independently verified remote evidence.
-			retry := *m
-			retry.State = StateReady
-			retry.Reviews = make(map[string]Review, len(m.Reviews))
-			for name, review := range m.Reviews {
-				retry.Reviews[name] = review
-			}
-			return &retry, false
-		}
+	retry := *m
+	retry.State = StateReady
+	retry.Reviews = make(map[string]Review, len(m.Reviews))
+	for name, review := range m.Reviews {
+		retry.Reviews[name] = review
 	}
-	return m, true
+	return &retry
 }
 
 func (e *Engine) RefreshReviewsPlan(m *Manifest) OperationPlan {
@@ -378,10 +373,9 @@ func (e *Engine) RefreshReviewsPlan(m *Manifest) OperationPlan {
 		Command: "publish", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace,
 		Steps: []PlanStep{}, Blockers: []string{},
 	}
-	current, retained := reviewRefreshManifest(m)
-	if retained {
-		plan.Steps = append(plan.Steps, PlanStep{Phase: "review", Checkpoint: "complete", Effect: "retain verified remote integration"})
-		return plan
+	current := reviewRefreshManifest(m)
+	if current != m {
+		plan.Steps = append(plan.Steps, PlanStep{Phase: "review", Target: m.Workspace, Effect: "suspend cleanup eligibility until remote integration is reverified", Checkpoint: "pending"})
 	}
 	repos, err := e.publicationRepositories(current)
 	if err != nil {
@@ -439,9 +433,20 @@ func verifyReview(p changePublication, m *Manifest, review Review, target string
 // RefreshReviews updates recorded reviews and retains the workspace only after
 // proving each managed revision is integrated into its configured remote trunk.
 func (e *Engine) RefreshReviews(m *Manifest) ([]Review, error) {
-	current, retained := reviewRefreshManifest(m)
-	if retained {
-		return e.ReviewStatus(m), nil
+	current := reviewRefreshManifest(m)
+	reverification := current != m
+	if reverification {
+		if m.Origin != e.Root || !workspaceIDPattern.MatchString(m.WorkspaceID) {
+			return e.ReviewStatus(m), errors.New("retained remote integration has an invalid workspace identity")
+		}
+		if err := validateCheckoutRoot(e.Root, "root"); err != nil {
+			return e.ReviewStatus(m), err
+		}
+		// Invalidate eligibility before rechecking. A failed or interrupted refresh
+		// keeps all source and target evidence, but cleanup must wait for success.
+		if _, err := git(e.Root, "update-ref", "--no-deref", "-d", remoteVerificationRef(m)); err != nil {
+			return e.ReviewStatus(m), err
+		}
 	}
 	repos, err := e.publicationRepositories(current)
 	if err != nil {
@@ -464,6 +469,11 @@ func (e *Engine) RefreshReviews(m *Manifest) ([]Review, error) {
 			problems = append(problems, fmt.Errorf("%s: %w", r.Name, err))
 			continue
 		}
+		if reverification && p.sha != p.state.Source {
+			markReviewUnverified(current, r.Name, "local-source-changed")
+			problems = append(problems, failure("revision-changed", r.Name, fmt.Errorf("repository %s: source changed after remote integration; preserve new work before restoring recorded revision %s", r.Name, p.state.Source)))
+			continue
+		}
 		target, err := reviewTarget(*p)
 		if err != nil {
 			markReviewUnverified(current, r.Name, "target-unverified")
@@ -482,15 +492,16 @@ func (e *Engine) RefreshReviews(m *Manifest) ([]Review, error) {
 			verified = verified && reviewAncestor(p.state.Path, p.sha, target)
 		}
 	}
-	if current == m {
-		if err := e.store.save(current); err != nil {
-			return e.ReviewStatus(current), err
-		}
+	checkpoint := *m
+	checkpoint.Reviews = current.Reviews
+	if err := e.store.save(&checkpoint); err != nil {
+		return e.ReviewStatus(current), err
 	}
+	m.Reviews = current.Reviews
 	if len(problems) > 0 || !verified {
 		err := errors.Join(problems...)
-		if current != m && err == nil {
-			err = errors.New("retained remote integration proof could not be reverified")
+		if reverification && err == nil {
+			err = failure("integration-unverified", "", errors.New("retained remote integration proof could not be reverified"))
 		}
 		return e.ReviewStatus(current), err
 	}
@@ -508,10 +519,13 @@ func (e *Engine) RefreshReviews(m *Manifest) ([]Review, error) {
 			return e.ReviewStatus(m), fmt.Errorf("repository %s: remote target changed during verification; retry", p.state.Repository.Name)
 		}
 	}
-	// Keep verified Git objects reachable without changing canonical trunks or their tracking refs.
+	// Keep both the original source and the accepted integration reachable,
+	// including when a squash made their Git histories independent.
 	for i, p := range repos {
-		ref := remoteProofRef(m, p.state)
-		if _, err := git(p.state.Origin, "update-ref", ref, targets[i]); err != nil {
+		if _, err := git(p.state.Origin, "update-ref", "--no-deref", remoteSourceProofRef(m, p.state), p.sha); err != nil {
+			return e.ReviewStatus(m), err
+		}
+		if _, err := git(p.state.Origin, "update-ref", "--no-deref", remoteProofRef(m, p.state), targets[i]); err != nil {
 			return e.ReviewStatus(m), err
 		}
 	}
@@ -526,6 +540,11 @@ func (e *Engine) RefreshReviews(m *Manifest) ([]Review, error) {
 		return e.ReviewStatus(m), err
 	}
 	*m = integrated
+	// Publish workspace-wide eligibility last, after every repository and its
+	// manifest are durable. This also covers unreviewed repositories.
+	if _, err := git(e.Root, "update-ref", "--no-deref", remoteVerificationRef(m), m.Repositories[0].Target); err != nil {
+		return e.ReviewStatus(m), err
+	}
 	return e.ReviewStatus(m), nil
 }
 

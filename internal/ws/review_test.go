@@ -108,7 +108,7 @@ func TestReviewPublicationResumesAfterProviderFailure(t *testing.T) {
 }
 
 func TestRemoteSquashVerificationRequiresExactPublishedSource(t *testing.T) {
-	e, m, dir := reviewFixture(t, 0)
+	e, m, dir := reviewFixture(t, 1)
 	r := m.Repositories[0]
 	remote := mustGit(t, r.Path, "remote", "get-url", "origin")
 	commitFile(t, r.Path, "feature.txt", "reviewed content")
@@ -156,6 +156,7 @@ func TestRemoteSquashVerificationRequiresExactPublishedSource(t *testing.T) {
 		t.Fatal("remote verification advanced the canonical local trunk")
 	}
 	mustGit(t, r.Origin, "update-ref", "-d", remoteProofRef(m, &r))
+	mustGit(t, r.Origin, "update-ref", "-d", remoteSourceProofRef(m, &r))
 	if plan := e.CleanupPlan(m); len(plan.Blockers) == 0 {
 		t.Fatal("cleanup accepted missing remote proof")
 	}
@@ -165,11 +166,65 @@ func TestRemoteSquashVerificationRequiresExactPublishedSource(t *testing.T) {
 	if plan := e.CleanupPlan(m); len(plan.Blockers) != 0 {
 		t.Fatalf("verified integration does not permit cleanup: %+v", plan.Blockers)
 	}
-	if err := e.Cleanup(m); err != nil {
+	const siblingRef = "refs/heads/proof-check-sibling"
+	mustGit(t, r.Origin, "update-ref", siblingRef, squash)
+	mustGit(t, r.Origin, "symbolic-ref", remoteVerificationRef(m), siblingRef)
+	if len(e.CleanupPlan(m).Blockers) == 0 {
+		t.Fatal("symbolic ref passed as direct verification evidence")
+	}
+	if _, err := e.RefreshReviews(m); err != nil {
+		t.Fatalf("could not restore direct verification ref: %v", err)
+	}
+	if got := mustGit(t, r.Origin, "rev-parse", siblingRef); got != squash {
+		t.Fatal("updating private verification modified an unrelated branch")
+	}
+	mustGit(t, remote, "update-ref", "refs/heads/"+r.Repository.Trunk, r.Base, squash)
+	if plan := e.RefreshReviewsPlan(m); len(plan.Blockers) != 0 || len(plan.Unverified) == 0 {
+		t.Fatalf("refresh preview did not plan live re-verification: %+v", plan)
+	}
+	if plan := e.CleanupPlan(m); len(plan.Blockers) != 0 {
+		t.Fatalf("refresh preview revoked a checkpoint: %+v", plan.Blockers)
+	}
+	if _, err := e.RefreshReviews(m); err == nil {
+		t.Fatal("explicit refresh accepted a rewritten target")
+	}
+	reloaded, err := e.Select(m.WorkspaceID, e.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Repositories[0].Source != source || len(e.CleanupPlan(reloaded).Blockers) == 0 {
+		t.Fatal("failed remote verification lost the frozen revision or left cleanup authorized")
+	}
+	if err := e.Cleanup(reloaded); err == nil {
+		t.Fatal("rewritten target still authorized cleanup")
+	}
+	mustGit(t, remote, "update-ref", "refs/heads/"+r.Repository.Trunk, squash, r.Base)
+	if _, err := e.RefreshReviews(reloaded); err != nil {
+		t.Fatalf("valid restored target did not reauthorize cleanup: %v", err)
+	}
+	child := m.Repositories[1]
+	childRemote := mustGit(t, child.Origin, "remote", "get-url", "origin")
+	childRef := "refs/heads/" + child.Repository.Trunk
+	mustGit(t, childRemote, "update-ref", "-d", childRef, child.Base)
+	if rows, err := e.RefreshReviews(reloaded); err == nil || len(rows) != 1 || rows[0].Verification != "verified" {
+		t.Fatalf("missing unreviewed target result = %+v, %v", rows, err)
+	}
+	if len(e.CleanupPlan(reloaded).Blockers) == 0 {
+		t.Fatal("verified individual review authorized cleanup with an unverified repository")
+	}
+	mustGit(t, childRemote, "update-ref", childRef, child.Base)
+	if _, err := e.RefreshReviews(reloaded); err != nil {
+		t.Fatalf("restored unchanged target did not reauthorize cleanup: %v", err)
+	}
+	if err := e.Cleanup(reloaded); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(r.Path); !os.IsNotExist(err) {
 		t.Fatalf("cleanup retained workspace directory: %v", err)
+	}
+	refs := mustGit(t, r.Origin, "for-each-ref", "--points-at", source, "--format=%(refname)", "refs/ws")
+	if refs == "" {
+		t.Fatal("cleanup removed the published source without retaining a private ref")
 	}
 }
 

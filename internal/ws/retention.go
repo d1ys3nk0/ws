@@ -126,10 +126,24 @@ func (e *Engine) checkRetainedRemoval(m *Manifest, r *RepoState) (errOut error) 
 	}
 	switch m.State {
 	case StateRemoteIntegrated, StateRemoteFinalizing:
-		ref := remoteProofRef(m, r)
-		revision, err := git(r.Origin, "rev-parse", "--verify", ref+"^{commit}")
-		if err != nil || revision != r.Target {
-			return failure("integration-unverified", r.Repository.Name, fmt.Errorf("repository %s: remote integration proof is missing or changed; verify review status before cleanup", r.Repository.Name))
+		if review, ok := m.Reviews[r.Repository.Name]; ok && review.Verification != "verified" {
+			return failure("integration-unverified", r.Repository.Name, fmt.Errorf("repository %s: latest review status did not verify integration; run ws publish --refresh-reviews before cleanup", r.Repository.Name))
+		}
+		root := m.Repositories[0]
+		proofs := []struct{ path, ref, expected string }{
+			{root.Origin, remoteVerificationRef(m), root.Target},
+			{r.Origin, remoteProofRef(m, r), r.Target},
+			{r.Origin, remoteSourceProofRef(m, r), r.Source},
+		}
+		for _, proof := range proofs {
+			if matchesRemoteProof(proof.path, proof.ref, proof.expected) {
+				continue
+			}
+			recovery := "run ws publish --refresh-reviews before cleanup"
+			if m.State == StateRemoteFinalizing {
+				recovery = fmt.Sprintf("restore recorded ref %s to %s in %s before retrying cleanup", proof.ref, proof.expected, proof.path)
+			}
+			return failure("integration-unverified", r.Repository.Name, fmt.Errorf("repository %s: remote integration or source proof is missing or changed; %s", r.Repository.Name, recovery))
 		}
 	case StateIntegrated, StateFinalizing:
 		if err := e.checkDropTarget(r); err != nil {
@@ -159,6 +173,20 @@ func (e *Engine) checkRetainedRemoval(m *Manifest, r *RepoState) (errOut error) 
 
 func remoteProofRef(m *Manifest, r *RepoState) string {
 	return "refs/ws/reviews/" + m.WorkspaceID + "/" + r.Repository.Name
+}
+
+func remoteSourceProofRef(m *Manifest, r *RepoState) string {
+	return "refs/ws/review-sources/" + m.WorkspaceID + "/" + r.Repository.Name
+}
+
+func remoteVerificationRef(m *Manifest) string {
+	return "refs/ws/review-verifications/" + m.WorkspaceID
+}
+
+func matchesRemoteProof(path, ref, expected string) bool {
+	const format = "%(objectname)%09%(objecttype)%09%(symref)%09%(refname)"
+	row, err := git(path, "--no-replace-objects", "for-each-ref", "--format="+format, ref)
+	return err == nil && row == expected+"\tcommit\t\t"+ref
 }
 
 // Reject refs used by another checkout before removing the branch. Git permits
