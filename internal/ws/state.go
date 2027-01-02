@@ -64,6 +64,7 @@ type Manifest struct {
 	Keep            bool                   `json:"-"`
 	RestoreSnapshot *Snapshot              `json:"-"`
 	Published       map[string]string      `json:"-"`
+	Reviews         map[string]Review      `json:"-"`
 	Version         int                    `json:"-"`
 	WorkspaceID     string                 `json:"-"`
 	Name            string                 `json:"-"`
@@ -99,6 +100,7 @@ type persistedManifest struct {
 	Keep            bool                          `json:"keep,omitempty"`
 	RestoreSnapshot *Snapshot                     `json:"restore_snapshot,omitempty"`
 	Published       map[string]string             `json:"published,omitempty"`
+	Reviews         map[string]Review             `json:"reviews,omitempty"`
 	Version         int                           `json:"version"`
 	State           Lifecycle                     `json:"state"`
 	Repositories    map[string]persistedRepoState `json:"repositories"`
@@ -228,7 +230,8 @@ func validatePersisted(s store, tag string, p *persistedManifest) error {
 		}
 	}
 	switch p.State {
-	case "creating", "ready", "refreshing", "merging", "merge-finalizing", "dropping", "dropped", "expanding", "restoring", "integrated", "discarded", "discard-finalizing":
+	case StateCreating, StateReady, StateRefreshing, StateMerging, StateFinalizing, StateDropping, StateDropped,
+		StateExpanding, StateRestoring, StateIntegrated, StateDiscarded, StateDiscardFinalizing, StateRemoteIntegrated, StateRemoteFinalizing:
 	default:
 		return fmt.Errorf("invalid manifest lifecycle state")
 	}
@@ -250,7 +253,7 @@ func validatePersisted(s store, tag string, p *persistedManifest) error {
 			return fmt.Errorf("invalid recovery backup path")
 		}
 	}
-	return nil
+	return validateReviews(p)
 }
 func validHookOutcomeKey(key string, repositories map[string]persistedRepoState) bool {
 	parts := strings.Split(key, "/")
@@ -264,6 +267,7 @@ func validHookOutcomeKey(key string, repositories map[string]persistedRepoState)
 }
 func persisted(m *Manifest) persistedManifest {
 	p := persistedManifest{WorkspaceID: m.WorkspaceID, Name: m.Name, RootOrigin: m.RootOrigin, RootCustody: m.RootCustody, Version: m.Version, ExpansionAdded: m.ExpansionAdded, HookHistory: m.HookHistory, Recorded: m.Recorded, Generation: m.Generation, Expansion: m.Expansion, Keep: m.Keep, RestoreSnapshot: m.RestoreSnapshot, Published: m.Published, State: m.State, Repositories: map[string]persistedRepoState{}, Hooks: m.Hooks, Backups: m.Backups, MergeMessage: m.MergeMessage}
+	p.Reviews = m.Reviews
 	if m.Version == 5 {
 		p.Workspace = m.Workspace
 	}
@@ -361,6 +365,7 @@ func (s store) hydrate(tag string, p persistedManifest) (*Manifest, error) {
 		legacyTag = tag
 	}
 	m := &Manifest{Version: p.Version, ExpansionAdded: p.ExpansionAdded, HookHistory: p.HookHistory, Recorded: p.Recorded, Generation: p.Generation, Expansion: p.Expansion, Keep: p.Keep, RestoreSnapshot: p.RestoreSnapshot, Published: p.Published, WorkspaceID: workspaceID, Name: name, CreatedAt: createdAt, RootOrigin: rootOrigin, RootCustody: rootCustody, Tag: legacyTag, Workspace: workspace, Origin: root, Config: config, State: p.State, Hooks: p.Hooks, Backups: p.Backups, MergeMessage: p.MergeMessage}
+	m.Reviews = p.Reviews
 	if p.Version < 5 {
 		m.Slug = tag[13:]
 	}
