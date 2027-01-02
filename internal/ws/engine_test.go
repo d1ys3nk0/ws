@@ -827,6 +827,15 @@ func TestMergeFailedHookRetriesUnlessPhaseSkipped(t *testing.T) {
 func TestMergeSkipHookGitHooksAppliesOnlyInsideLifecycleHook(t *testing.T) {
 	for _, suppress := range []bool{false, true} {
 		t.Run(fmt.Sprintf("suppress-%t", suppress), func(t *testing.T) {
+			for _, entry := range os.Environ() {
+				name, _, _ := strings.Cut(entry, "=")
+				if name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+					t.Setenv(name, "")
+					if err := os.Unsetenv(name); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if suppress {
 				t.Setenv("GIT_CONFIG_COUNT", "1")
 				t.Setenv("GIT_CONFIG_KEY_0", "user.name")

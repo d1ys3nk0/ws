@@ -65,7 +65,11 @@ func TestSelectUsesWorkspaceIDOrPathButNeverWorkspaceName(t *testing.T) {
 	if _, err := e.Select("named", e.Root); err == nil {
 		t.Fatal("workspace name was accepted as a selector")
 	}
-	if found, err := e.Select("../"+filepath.Base(m.Workspace), e.Root); err != nil || found.WorkspaceID != m.WorkspaceID {
+	relative, err := filepath.Rel(e.Root, m.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := e.Select(relative, e.Root); err != nil || found.WorkspaceID != m.WorkspaceID {
 		t.Fatalf("relative context: %v", err)
 	}
 	if found, err := e.Select(m.WorkspaceID, e.Root); err != nil || found.WorkspaceID != m.WorkspaceID {
