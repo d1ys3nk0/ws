@@ -91,7 +91,7 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 	}
 	hooks := func(r RepoState, phase, path string) {
 		if m != nil {
-			if phase == HookMergeBefore && m.State == "merge-finalizing" || phase == HookCreateBefore && r.Owned || phase == HookDropBefore && (!r.Owned || r.Removed) || phase == HookDropAfter && !r.Owned {
+			if phase == HookMergeBefore && m.State == "merge-finalizing" || phase == HookCreateBefore && r.Owned && r.CheckoutCustody != "external" || phase == HookDropBefore && (!r.Owned || r.Removed) || phase == HookDropAfter && !r.Owned {
 				return
 			}
 		}
@@ -194,6 +194,13 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 		if m == nil {
 			return plan
 		}
+		if m.State == StateReady {
+			if err := e.checkCreateExpectations(m, false); err != nil {
+				plan.recordBlocker(err)
+			}
+			add(states[0], "complete", m.Workspace, "workspace already ready", "complete")
+			return plan
+		}
 		if plan.freshCreate {
 			if err := e.preflightCreate(m); err != nil {
 				plan.recordBlocker(err)
@@ -219,13 +226,32 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 		}
 		for _, r := range states {
 			checkpoint := "pending"
-			if r.Base != "" {
+			if r.Base != "" && !plan.freshCreate {
 				checkpoint = "complete"
 			}
 			add(r, "baseline", r.Origin, "record local trunk "+r.Repository.Trunk, checkpoint)
 		}
-		hooks(states[0], HookCreateBefore, states[0].Origin)
+		root := states[0]
+		if root.CheckoutCustody == "external" {
+			effect := "adopt existing worktree and retain its branch " + m.Name
+			if root.BranchCustody == "ws" {
+				effect = "adopt existing worktree and attach branch " + m.Name
+			}
+			checkpoint := "pending"
+			if !plan.freshCreate {
+				if current, err := branch(root.Path); err == nil && current == m.Name {
+					checkpoint = "complete"
+				}
+			}
+			add(root, "adopt", root.Path, effect, checkpoint)
+		} else if plan.freshCreate {
+			add(root, "layout", filepath.Join(e.Root, worktreeDirectory), "ensure local Git exclusion and managed directory", "pending")
+		}
+		hooks(root, HookCreateBefore, root.Origin)
 		for i, r := range states {
+			if i == 0 && r.CheckoutCustody == "external" {
+				continue
+			}
 			if i > 0 {
 				hooks(r, HookCreateBefore, r.Origin)
 			}

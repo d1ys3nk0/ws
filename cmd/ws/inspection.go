@@ -84,7 +84,7 @@ func inspectStatus(e *ws.Engine, selector, context string, verbose bool) (inspec
 		result.ConfigurationDrift = e.ConfigurationDrift(m)
 		lifecycle := newStatusResult(m, e.Status(m))
 		if m.State == "dropped" {
-			lifecycle.State = ws.Lifecycle(operationLabel(m))
+			lifecycle.Disposition = operationLabel(m)
 		}
 		result.Lifecycle = &lifecycle
 		observer := *e

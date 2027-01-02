@@ -232,6 +232,10 @@ func TestRetainedDiscardEligibility(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	finalized, err := runJSON[inspectionResult](t, "status", m.WorkspaceID, "--workspace", root, "--json")
+	if err != nil || finalized.Lifecycle == nil || finalized.Lifecycle.State != "dropped" || finalized.Cleanup.Eligible {
+		t.Fatalf("finalized: %+v %v", finalized.Lifecycle, err)
+	}
 }
 
 func TestReviewCommandsOffline(t *testing.T) {
@@ -252,4 +256,20 @@ func TestReviewCommandsOffline(t *testing.T) {
 	if _, _, err := runCapturedOutput(t, "publish", "--workspace", root, "--title", "oops", "--json"); err == nil {
 		t.Fatal("accepted review text without review mode")
 	}
+}
+
+func TestExternalRootPreviewDescribesAdoption(t *testing.T) {
+	root, _ := cliManagedWorkspaceWithChild(t)
+	external := filepath.Join(filepath.Dir(root), "external")
+	extendedGit(t, root, "worktree", "add", "--detach", external, "HEAD")
+	plan, err := runJSON[dryRunResult](t, "create", "--root-only", "--existing-root", external, "--workspace", root, "--json", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range plan.Steps {
+		if step.Repository == "root" && step.Phase == "adopt" && step.Checkpoint == "pending" && step.Target == external {
+			return
+		}
+	}
+	t.Fatalf("no pending adoption: %+v", plan)
 }

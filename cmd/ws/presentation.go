@@ -133,6 +133,8 @@ type pendingSyncIntentResult struct {
 }
 
 type statusResult struct {
+	Disposition       string                   `json:"disposition,omitempty"`
+	Published         map[string]string        `json:"published,omitempty"`
 	WorkspaceID       string                   `json:"workspace_id"`
 	Name              string                   `json:"name"`
 	RootCustody       string                   `json:"root_custody"`
@@ -310,6 +312,7 @@ func newStatusResult(m *ws.Manifest, report ws.StatusReport) statusResult {
 		}, Error: item.Error})
 	}
 	return statusResult{
+		Published:   m.Published,
 		WorkspaceID: m.WorkspaceID, Name: m.Name, RootCustody: m.RootCustody, Workspace: m.Workspace, State: m.State, CreatedAt: m.CreatedAt, Repositories: repositories,
 		Hooks: hooks, Backups: append([]string{}, m.Backups...), RecoveryDirectory: report.RecoveryDirectory, PendingSync: pending,
 	}
