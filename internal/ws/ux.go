@@ -137,7 +137,7 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 			operation = "create"
 		case "merging", "merge-finalizing":
 			operation = "merge"
-		case "dropping":
+		case StateDropping, StateDiscardFinalizing:
 			operation = "drop"
 		}
 		if operation == "" || !strings.HasPrefix(phase, operation+"-") {
@@ -209,7 +209,7 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 		if m.State == "expanding" {
 			result.RetryCommand = "ws add " + workspaceSelector(m) + " --only " + strings.Join(m.Expansion, ",")
 		}
-		if m.Keep && m.State == "merge-finalizing" {
+		if m.Keep && (m.State == StateFinalizing || m.State == StateDiscardFinalizing) {
 			result.RetryCommand = "ws cleanup " + workspaceSelector(m)
 		}
 		result.RetryCommand += " --workspace " + quoteArgument(m.Origin)

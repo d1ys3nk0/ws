@@ -42,6 +42,12 @@ func squashCommitMessage(path, subject, source, target string) (string, error) {
 }
 
 func (e *Engine) Drop(m *Manifest) error {
+	if e.Keep {
+		return e.retainDiscard(m)
+	}
+	if m.Keep && retainedLifecycle(m.State) {
+		return failure("lifecycle", "", fmt.Errorf("workspace retained; run ws cleanup %s", workspaceSelector(m)))
+	}
 	if err := e.ensureCurrentSelection(m); err != nil {
 		return err
 	}
@@ -62,6 +68,16 @@ func (e *Engine) Drop(m *Manifest) error {
 		if r.Removed || !r.Owned {
 			preflight.done("skipped")
 			continue
+		}
+		if r.Intent == IntentRelease {
+			detached, err := inspectExternalRelease(m, r)
+			if err != nil {
+				return err
+			}
+			if detached {
+				preflight.done("already detached")
+				continue
+			}
 		}
 		if r.Intent == "remove" {
 			if _, err := os.Lstat(r.Path); os.IsNotExist(err) {
@@ -117,8 +133,17 @@ func (e *Engine) Drop(m *Manifest) error {
 	if err := e.store.save(m); err != nil {
 		return err
 	}
+	return e.finalizeDrop("drop", m)
+}
+
+func (e *Engine) finalizeDrop(operation string, m *Manifest) error {
 	root := &m.Repositories[0]
-	if root.Owned && !root.Removed {
+	rootPendingRemoval := false
+	if root.Intent == IntentRemove {
+		_, err := os.Lstat(root.Path)
+		rootPendingRemoval = os.IsNotExist(err)
+	}
+	if root.Owned && !root.Removed && !rootPendingRemoval && root.Intent != IntentRelease {
 		gate := beginProgress(e.Progress, HookDropBefore, []string{"root"})
 		defer gate.failActive()
 		gate.start("root")
@@ -155,7 +180,7 @@ func (e *Engine) Drop(m *Manifest) error {
 		if !r.Removed {
 			if r.Intent == "remove" {
 				if _, statErr := os.Lstat(r.Path); os.IsNotExist(statErr) {
-					if err := e.removeOne("drop", m, r); err != nil {
+					if err := e.removeOne(operation, m, r); err != nil {
 						return err
 					}
 					goto afterRemoval
@@ -180,7 +205,7 @@ func (e *Engine) Drop(m *Manifest) error {
 					return fmt.Errorf("repository %s: workspace drop hook changed committed source; preserve work before cleanup", r.Repository.Name)
 				}
 			}
-			if err := e.removeOne("drop", m, r); err != nil {
+			if err := e.removeOne(operation, m, r); err != nil {
 				return err
 			}
 		}
@@ -192,7 +217,7 @@ func (e *Engine) Drop(m *Manifest) error {
 	}
 	progress.start("root")
 	if root.Owned && root.CheckoutCustody != "external" && !root.Removed {
-		if err := e.removeOne("drop", m, root); err != nil {
+		if err := e.removeOne(operation, m, root); err != nil {
 			return err
 		}
 	}
@@ -234,30 +259,72 @@ func (e *Engine) removeAll(operation string, m *Manifest) error {
 }
 
 func (e *Engine) releaseExternalRoot(m *Manifest, root *RepoState) error {
-	if _, err := os.Stat(root.Path); err != nil {
-		return fmt.Errorf("external root worktree disappeared before release; restore it or use the legacy VCM binary to recover")
+	detached := false
+	if root.Intent == IntentRelease {
+		var err error
+		detached, err = inspectExternalRelease(m, root)
+		if err != nil {
+			return err
+		}
 	}
-	if err := e.owned(m, root); err != nil {
-		return err
-	}
-	if err := clean(root.Path); err != nil {
-		return err
+	if !detached {
+		if err := e.owned(m, root); err != nil {
+			return err
+		}
+		if err := clean(root.Path); err != nil {
+			return err
+		}
+		if m.Keep {
+			if err := e.checkRetainedRemoval(m, root); err != nil {
+				return err
+			}
+		}
+		if root.BranchCustody == "ws" {
+			revision, err := head(root.Path)
+			if err != nil {
+				return err
+			}
+			expected := root.Source
+			if expected == "" {
+				expected = root.Base
+			}
+			if e.Force && !m.Keep {
+				root.Source = revision
+			} else if revision != expected {
+				return failure("revision-changed", root.Repository.Name, fmt.Errorf("external root revision changed before branch release"))
+			}
+			root.Intent = IntentRelease
+			if err := e.store.save(m); err != nil {
+				return err
+			}
+			if _, err := git(root.Path, "checkout", "--detach"); err != nil {
+				return fmt.Errorf("release external root branch: %w", err)
+			}
+			detached, err = inspectExternalRelease(m, root)
+			if err != nil {
+				return err
+			}
+			if !detached {
+				return fmt.Errorf("external root did not detach; inspect its registered branch before retry")
+			}
+		}
 	}
 	if root.BranchCustody == "ws" {
-		if _, err := git(root.Path, "checkout", "--detach"); err != nil {
-			return fmt.Errorf("release external root branch: %w", err)
-		}
-		if _, err := git(root.Origin, "branch", "-D", workspaceName(m)); err != nil {
-			return fmt.Errorf("release external root branch: %w", err)
+		if err := removeOwnedBranch(m, root); err != nil {
+			return err
 		}
 	}
-	root.Removed = true
-	root.Intent = ""
+	root.Removed, root.Intent = true, IntentNone
 	return e.store.save(m)
 }
 
 func (e *Engine) removeOne(operation string, m *Manifest, r *RepoState) (errOut error) {
 	defer classify(&errOut, "preflight", r.Repository.Name)
+	if operation == "cleanup" {
+		if err := e.checkRetainedRemoval(m, r); err != nil {
+			return err
+		}
+	}
 	if _, err := os.Lstat(r.Path); err == nil {
 		if err = e.owned(m, r); err != nil {
 			return err
@@ -286,8 +353,10 @@ func (e *Engine) removeOne(operation string, m *Manifest, r *RepoState) (errOut 
 		if e.Force {
 			r.Source = revision
 		}
-		if err = e.checkDropTarget(r); err != nil {
-			return err
+		if operation != "cleanup" {
+			if err = e.checkDropTarget(r); err != nil {
+				return err
+			}
 		}
 		r.Intent = "remove"
 		if err = e.store.save(m); err != nil {
@@ -304,19 +373,8 @@ func (e *Engine) removeOne(operation string, m *Manifest, r *RepoState) (errOut 
 	} else if !os.IsNotExist(err) || r.Intent != "remove" {
 		return fmt.Errorf("repository %s: owned worktree disappeared unexpectedly", r.Repository.Name)
 	}
-	ref := "refs/heads/" + workspaceName(m)
-	revision, err := git(r.Origin, "rev-parse", "--verify", ref)
-	if err == nil {
-		expected := r.Source
-		if expected == "" {
-			expected = r.Base
-		}
-		if revision != expected {
-			return fmt.Errorf("repository %s: branch changed before cleanup", r.Repository.Name)
-		}
-		if _, err = git(r.Origin, "update-ref", "-d", ref, revision); err != nil {
-			return err
-		}
+	if err := removeOwnedBranch(m, r); err != nil {
+		return err
 	}
 	r.Removed, r.Intent = true, ""
 	if err := e.store.save(m); err != nil {
@@ -429,6 +487,9 @@ func (e *Engine) cleanupSafety(operation string, m *Manifest, r *RepoState) erro
 				}
 			}
 			if !owned {
+				if operation == "cleanup" {
+					return fmt.Errorf("repository %s: ignored content %q blocks retained cleanup; move it to a safe location before retry", r.Repository.Name, rel)
+				}
 				return fmt.Errorf("repository %s: ignored filesystem content %s requires --force recovery backup", r.Repository.Name, rel)
 			}
 		}
@@ -484,19 +545,24 @@ func (e *Engine) Plan(command string, m *Manifest) OperationPlan {
 			skipped = append(skipped, phase)
 		}
 	}
-	force := e.Force
-
-	return e.enrichPlan(OperationPlan{Command: command, DryRun: true, Force: force, IgnoreHookFailures: e.IgnoreHookFailures, DeletesIgnoredContent: command == "merge", SkippedHookPhases: skipped, SkipHookGitHooks: e.SkipHookGitHooks, WorkspaceID: func() string {
-		if m != nil {
-			return workspaceSelector(m)
+	plan := OperationPlan{Command: command, DryRun: true, Force: e.Force, IgnoreHookFailures: e.IgnoreHookFailures, DeletesIgnoredContent: command == "merge", SkippedHookPhases: skipped, SkipHookGitHooks: e.SkipHookGitHooks, Workspace: e.Root, Resources: paths}
+	if m != nil {
+		plan.Workspace, plan.WorkspaceID = m.Workspace, workspaceSelector(m)
+		switch {
+		case command == "drop" && e.Keep:
+			return e.retainDiscardPlan(plan, m)
+		case (command == "drop" || command == "merge") && m.Keep && retainedLifecycle(m.State):
+			plan.DeletesIgnoredContent = false
+			plan.BlockerCode = "lifecycle"
+			plan.Blockers = []string{fmt.Sprintf("workspace retained; run ws cleanup %s", workspaceSelector(m))}
+			return plan
 		}
-		return ""
-	}(), Workspace: func() string {
-		if m != nil {
-			return m.Workspace
-		}
-		return e.Root
-	}(), Resources: paths}, m)
+	}
+	plan = e.enrichPlan(plan, m)
+	if command == "merge" && e.Keep {
+		plan.DeletesIgnoredContent = false
+	}
+	return plan
 }
 
 func (e *Engine) preflight(m *Manifest) (errOut error) {
@@ -678,8 +744,8 @@ func (e *Engine) Merge(m *Manifest, messages ...string) error {
 	if e.Keep && !m.Keep && (m.State == StateMerging || m.State == StateFinalizing) {
 		return fmt.Errorf("merge already started without --keep; retention choice cannot change during retry")
 	}
-	if m.State == "integrated" || m.Keep && m.State == "merge-finalizing" {
-		return fmt.Errorf("workspace integrated; run ws cleanup %s", workspaceSelector(m))
+	if m.Keep && retainedLifecycle(m.State) {
+		return failure("lifecycle", "", fmt.Errorf("workspace retained; run ws cleanup %s", workspaceSelector(m)))
 	}
 	if m.State == "expanding" || m.State == "restoring" {
 		return fmt.Errorf("workspace %s operation is incomplete", m.State)
@@ -791,59 +857,12 @@ func (e *Engine) Merge(m *Manifest, messages ...string) error {
 	return e.finalizeMerge(m)
 }
 
-func (e *Engine) Cleanup(m *Manifest) error {
-	if err := e.ensureCurrentSelection(m); err != nil {
-		return err
-	}
-	if m.State != "integrated" && !(m.State == "merge-finalizing" && m.Keep) {
-		return fmt.Errorf("managed workspace has no retained integration awaiting cleanup")
-	}
-	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
-	defer progress.failActive()
-	for i := range m.Repositories {
-		r := &m.Repositories[i]
-		progress.start(r.Repository.Name)
-		if err := validateOrigin(r.Origin, r.Repository); err != nil {
-			return err
-		}
-		if _, err := localBaseline(r); err != nil {
-			return err
-		}
-		if err := e.checkDropTarget(r); err != nil {
-			return err
-		}
-		if !r.Removed {
-			if r.Intent == "remove" {
-				if _, err := os.Stat(r.Path); os.IsNotExist(err) {
-					progress.done("already removed")
-					continue
-				}
-			}
-			if err := e.owned(m, r); err != nil {
-				return err
-			}
-			if err := clean(r.Path); err != nil {
-				return err
-			}
-			source, err := head(r.Path)
-			if err != nil {
-				return err
-			}
-			if source != r.Source {
-				return fmt.Errorf("repository %s source changed after integration", r.Repository.Name)
-			}
-		}
-		progress.done("validated")
-	}
-	m.State = "merge-finalizing"
-	if err := e.store.save(m); err != nil {
-		return err
-	}
-	return e.finalizeMerge(m)
-}
-
 func (e *Engine) finalizeMerge(m *Manifest) error {
-	if err := e.removeAll("merge", m); err != nil {
+	operation := "merge"
+	if m.Keep {
+		operation = "cleanup"
+	}
+	if err := e.removeAll(operation, m); err != nil {
 		return err
 	}
 	root := &m.Repositories[0]
@@ -855,6 +874,10 @@ func (e *Engine) finalizeMerge(m *Manifest) error {
 		if err != nil {
 			return err
 		}
+	}
+	if m.State == StateRemoteFinalizing {
+		m.State = StateDropped
+		return e.store.save(m)
 	}
 	progress := childFirstProgress(e.Progress, HookMergeAfter, m.Repositories)
 	for i := 1; i <= len(m.Repositories); i++ {

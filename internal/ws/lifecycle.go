@@ -10,21 +10,26 @@ type Lifecycle string
 type Intent string
 
 const (
-	StateCreating   Lifecycle = "creating"
-	StateReady      Lifecycle = "ready"
-	StateExpanding  Lifecycle = "expanding"
-	StateRestoring  Lifecycle = "restoring"
-	StateRefreshing Lifecycle = "refreshing"
-	StateMerging    Lifecycle = "merging"
-	StateIntegrated Lifecycle = "integrated"
-	StateFinalizing Lifecycle = "merge-finalizing"
-	StateDropping   Lifecycle = "dropping"
-	StateDropped    Lifecycle = "dropped"
-	IntentNone      Intent    = ""
-	IntentCreate    Intent    = "create"
-	IntentRefresh   Intent    = "refresh"
-	IntentMerge     Intent    = "merge"
-	IntentRemove    Intent    = "remove"
+	StateCreating          Lifecycle = "creating"
+	StateReady             Lifecycle = "ready"
+	StateExpanding         Lifecycle = "expanding"
+	StateRestoring         Lifecycle = "restoring"
+	StateRefreshing        Lifecycle = "refreshing"
+	StateMerging           Lifecycle = "merging"
+	StateIntegrated        Lifecycle = "integrated"
+	StateDiscarded         Lifecycle = "discarded"
+	StateDiscardFinalizing Lifecycle = "discard-finalizing"
+	StateRemoteIntegrated  Lifecycle = "remote-integrated"
+	StateRemoteFinalizing  Lifecycle = "remote-finalizing"
+	StateFinalizing        Lifecycle = "merge-finalizing"
+	StateDropping          Lifecycle = "dropping"
+	StateDropped           Lifecycle = "dropped"
+	IntentNone             Intent    = ""
+	IntentCreate           Intent    = "create"
+	IntentRefresh          Intent    = "refresh"
+	IntentMerge            Intent    = "merge"
+	IntentRemove           Intent    = "remove"
+	IntentRelease          Intent    = "release"
 )
 
 func validateVersionFour(p *persistedManifest) error {
@@ -61,13 +66,18 @@ func validateVersionFour(p *persistedManifest) error {
 		}
 		seen[r.Name] = true
 	}
-	if p.State == StateIntegrated {
+	if retainedLifecycle(p.State) && (p.Keep || p.State != StateFinalizing) {
 		if !p.Keep {
-			return fmt.Errorf("integrated state requires retained worktrees")
+			return fmt.Errorf("retained state requires retained worktrees")
 		}
-		for _, r := range p.Repositories {
-			if !r.Merged || r.Removed || !r.Owned {
-				return fmt.Errorf("incomplete retained integration")
+		for name, r := range p.Repositories {
+			integrated := p.State != StateDiscarded && p.State != StateDiscardFinalizing
+			beforeCleanup := p.State == StateIntegrated || p.State == StateDiscarded || p.State == StateRemoteIntegrated
+			if !r.Owned || r.Source == "" || r.Merged != integrated ||
+				beforeCleanup && (r.Removed || r.Intent != IntentNone) ||
+				r.Intent != IntentNone && r.Intent != IntentRemove && r.Intent != IntentRelease ||
+				r.Intent == IntentRelease && (name != "root" || r.CheckoutCustody != "external" || r.BranchCustody != "ws") {
+				return fmt.Errorf("repository %s has an incomplete retained checkpoint", name)
 			}
 		}
 	}

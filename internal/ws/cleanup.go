@@ -1,83 +1,145 @@
 package ws
 
-import "os"
+import (
+	"errors"
+	"fmt"
+	"os"
+)
+
+func cleanupBlockerCode(err error) string {
+	var operation *Error
+	if errors.As(err, &operation) {
+		return operation.Code
+	}
+	return "preflight"
+}
 
 func (e *Engine) CleanupPlan(m *Manifest) OperationPlan {
-	plan := OperationPlan{Command: "cleanup", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace, DeletesIgnoredContent: true}
-	if err := e.ensureCurrentSelection(m); err != nil {
+	plan, _ := e.cleanupPlan(m)
+	return plan
+}
+
+func (e *Engine) cleanupPlan(m *Manifest) (OperationPlan, error) {
+	plan := OperationPlan{Command: "cleanup", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace, Steps: []PlanStep{}, Blockers: []string{}, Unverified: []string{}}
+	var firstBlocker error
+	block := func(err error) {
+		if firstBlocker == nil {
+			firstBlocker = err
+			plan.BlockerCode = cleanupBlockerCode(err)
+		}
 		plan.Blockers = append(plan.Blockers, err.Error())
 	}
-	if m.State != "integrated" && !(m.State == "merge-finalizing" && m.Keep) {
-		plan.Blockers = append(plan.Blockers, "managed workspace has no retained integration awaiting cleanup")
+	if !m.Keep || (!retainedLifecycle(m.State) && m.State != StateDropped) {
+		block(failure("lifecycle", "", fmt.Errorf("managed workspace has no retained integration or discard awaiting cleanup")))
+		return plan, firstBlocker
 	}
-	progress := progressFor(e.Progress, "preview", m.Repositories, stateName)
+	if m.State == StateDropped {
+		plan.Steps = append(plan.Steps, PlanStep{Phase: "complete", Target: m.Workspace, Effect: "cleanup already complete", Checkpoint: "complete"})
+		return plan, nil
+	}
+	if err := e.legacyMutationGuard(); err != nil {
+		block(err)
+		return plan, firstBlocker
+	}
+	if err := e.ensureCurrentSelection(m); err != nil {
+		block(err)
+		return plan, firstBlocker
+	}
+
+	// Force is scoped to the operation that received it.
+	validation := *e
+	validation.Force = false
+	checkpoints := make(map[string]string, len(m.Repositories))
+	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
-		progress.start(r.Repository.Name)
+		name := r.Repository.Name
+		progress.start(name)
 		before := len(plan.Blockers)
-		if err := validateOrigin(r.Origin, r.Repository); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-		}
-		if _, err := localBaseline(r); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-		}
-		if err := e.checkDropTarget(r); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-		}
-		if r.Removed {
-			progress.preview(before, plan.Blockers)
-			continue
-		}
-		if r.Intent == "remove" {
-			if _, err := os.Stat(r.Path); os.IsNotExist(err) {
-				progress.preview(before, plan.Blockers)
-				continue
-			}
-		}
-		if err := e.owned(m, r); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-			progress.done("blocked")
-			continue
-		}
-		if err := clean(r.Path); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-		}
-		source, err := head(r.Path)
-		if err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
-		} else if source != r.Source {
-			plan.Blockers = append(plan.Blockers, "repository "+r.Repository.Name+": source changed after integration")
-		}
-		if err := e.cleanupSafety("merge", m, r); err != nil {
-			plan.Blockers = append(plan.Blockers, err.Error())
+		checkpoints[name] = "pending"
+		if err := validation.checkRetainedRemoval(m, r); err != nil {
+			checkpoints[name] = "blocked"
+			block(err)
+		} else if r.Removed {
+			checkpoints[name] = "complete"
 		}
 		progress.preview(before, plan.Blockers)
 	}
-	for i := len(m.Repositories) - 1; i >= 0; i-- {
-		r := m.Repositories[i]
-		plan.Steps = append(plan.Steps, PlanStep{Phase: "cleanup", Repository: r.Repository.Name, Target: r.Path, Effect: "remove owned worktree and branch including ignored content", Checkpoint: func() string {
-			if r.Removed {
-				return "complete"
-			}
-			return "pending"
-		}()})
-	}
-	for i := 1; i <= len(m.Repositories); i++ {
-		r := m.Repositories[i%len(m.Repositories)]
-		for _, h := range r.Repository.Hooks[HookMergeAfter] {
-			outcome := m.Hooks[r.Repository.Name+"/"+HookMergeAfter+"/"+h.ID]
-			state := outcome.Status
+	hooks := func(r RepoState, phase, path string) {
+		for _, h := range r.Repository.Hooks[phase] {
+			key := r.Repository.Name + "/" + phase + "/" + h.ID
+			state := m.Hooks[key].Status
 			if state == "" {
 				state = "pending"
 			}
 			if state == "running" {
-				plan.Blockers = append(plan.Blockers, "hook "+r.Repository.Name+"/"+HookMergeAfter+"/"+h.ID+" interrupted; acknowledge effects before retry")
+				block(failure("interruption", r.Repository.Name, fmt.Errorf("hook %s interrupted; acknowledge effects with ws recover before retry", key)))
 			}
-			plan.Steps = append(plan.Steps, PlanStep{Phase: HookMergeAfter, Repository: r.Repository.Name, Target: r.Origin, Effect: "finalization hook " + h.ID, Checkpoint: state})
+			plan.Steps = append(plan.Steps, PlanStep{Phase: phase, Repository: r.Repository.Name, Target: path, Effect: "run " + h.ID, Checkpoint: state})
 			if state != "complete" {
-				plan.Unverified = append(plan.Unverified, "hook "+h.ID+" effects and result")
+				plan.Unverified = append(plan.Unverified, "hook "+key+" effects and result")
 			}
 		}
 	}
-	return plan
+	canRunDropBefore := func(r RepoState) bool {
+		if r.Removed || r.Intent == IntentRelease {
+			return false
+		}
+		if r.Intent == IntentRemove {
+			_, err := os.Lstat(r.Path)
+			return !os.IsNotExist(err)
+		}
+		return true
+	}
+	discard := retainedDrop(m)
+	if root := m.Repositories[0]; discard && canRunDropBefore(root) {
+		hooks(root, HookDropBefore, root.Path)
+	}
+	for i := len(m.Repositories) - 1; i >= 0; i-- {
+		r := m.Repositories[i]
+		if discard && i != 0 && canRunDropBefore(r) {
+			hooks(r, HookDropBefore, r.Path)
+		}
+		effect := "remove owned worktree and branch"
+		if r.CheckoutCustody == "external" {
+			effect = "release workspace ownership of external checkout"
+		}
+		plan.Steps = append(plan.Steps, PlanStep{Phase: "cleanup", Repository: r.Repository.Name, Target: r.Path, Effect: effect, Checkpoint: checkpoints[r.Repository.Name]})
+		if discard {
+			hooks(r, HookDropAfter, r.Origin)
+		}
+	}
+	if m.State == StateIntegrated || m.State == StateFinalizing {
+		for i := 1; i <= len(m.Repositories); i++ {
+			r := m.Repositories[i%len(m.Repositories)]
+			hooks(r, HookMergeAfter, r.Origin)
+		}
+	}
+	return plan, firstBlocker
+}
+
+func (e *Engine) Cleanup(m *Manifest) error {
+	if _, err := e.cleanupPlan(m); err != nil {
+		return err
+	}
+	if m.State == StateDropped {
+		return nil
+	}
+	switch m.State {
+	case StateDiscarded:
+		m.State = StateDiscardFinalizing
+	case StateIntegrated:
+		m.State = StateFinalizing
+	case StateRemoteIntegrated:
+		m.State = StateRemoteFinalizing
+	}
+	if err := e.store.save(m); err != nil {
+		return err
+	}
+	finalization := *e
+	finalization.Force = false
+	if m.State == StateDiscardFinalizing {
+		return finalization.finalizeDrop("cleanup", m)
+	}
+	return finalization.finalizeMerge(m)
 }
