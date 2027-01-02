@@ -40,6 +40,9 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		}
 		setWorkspace(m.Workspace)
 	}
+	if o.reviewStatus {
+		return true, output(newReviewResult(e, m))
+	}
 	if command == "diff" {
 		report, err := e.Diff(m, ws.DiffOptions{Only: o.only, Committed: o.committed, Patch: o.patch})
 		if outErr := output(report); outErr != nil {
@@ -63,7 +66,14 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		case "add":
 			plan = e.AddPlan(m, o.only)
 		case "publish":
-			plan = e.PublishPlan(m)
+			switch {
+			case o.review:
+				plan = e.PublishReviewPlan(m)
+			case o.refreshReviews:
+				plan = e.RefreshReviewsPlan(m)
+			default:
+				plan = e.PublishPlan(m)
+			}
 		case "restore":
 			plan = e.RestorePlan(&snapshot, o.name, o.fetch)
 		case "cleanup":
@@ -88,7 +98,15 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		case "add":
 			return e.Add(m, o.only)
 		case "publish":
-			return e.Publish(m)
+			switch {
+			case o.review:
+				_, err = e.PublishReview(m, o.title, o.description)
+			case o.refreshReviews:
+				_, err = e.RefreshReviews(m)
+			default:
+				err = e.Publish(m)
+			}
+			return err
 		case "restore":
 			m, err = e.Restore(&snapshot, o.name, o.fetch)
 			return err
@@ -106,6 +124,15 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 	}
 	if err != nil {
 		failure := operationFailure(command, m, err).(*operationError)
+		if (o.review || o.refreshReviews) && m != nil {
+			checkpoint := newReviewResult(e, m)
+			failure.Checkpoint = &checkpoint
+			if o.review {
+				failure.NextAction += " --review"
+			} else {
+				failure.NextAction += " --refresh-reviews"
+			}
+		}
 		if command == "add" {
 			only := o.only
 			if m != nil && len(m.Expansion) > 0 {
@@ -125,6 +152,9 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 		return true, output(newCreateResult(m))
 	}
 	if command == "publish" {
+		if o.review || o.refreshReviews {
+			return true, output(newReviewResult(e, m))
+		}
 		return true, output(newPublicationResult(m))
 	}
 	return true, output(cleanupResult{commandResult: commandResult{Command: command, Complete: true, Workspace: e.Root}, WorkspaceID: m.WorkspaceID, State: m.State})
@@ -153,4 +183,19 @@ func newPublicationResult(m *ws.Manifest) publicationResult {
 		result.Repositories = append(result.Repositories, publicationRepositoryResult{Name: r.Repository.Name, Ref: "refs/heads/" + workspaceBranch(m), SHA: m.Published[r.Repository.Name]})
 	}
 	return result
+}
+
+type reviewResult struct {
+	WorkspaceID string            `json:"workspace_id"`
+	State       ws.Lifecycle      `json:"state"`
+	Published   map[string]string `json:"published"`
+	Reviews     []ws.Review       `json:"reviews"`
+}
+
+func newReviewResult(e *ws.Engine, m *ws.Manifest) reviewResult {
+	published := m.Published
+	if published == nil {
+		published = map[string]string{}
+	}
+	return reviewResult{WorkspaceID: m.WorkspaceID, State: m.State, Published: published, Reviews: e.ReviewStatus(m)}
 }

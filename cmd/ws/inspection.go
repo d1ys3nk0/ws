@@ -316,6 +316,7 @@ type progressEntry struct {
 	Publication string `json:"publication,omitempty"`
 }
 type operationError struct {
+	Checkpoint   *reviewResult   `json:"checkpoint,omitempty"`
 	Code         string          `json:"code"`
 	Message      string          `json:"message"`
 	Repository   string          `json:"repository,omitempty"`

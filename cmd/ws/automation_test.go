@@ -233,3 +233,23 @@ func TestRetainedDiscardEligibility(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewCommandsOffline(t *testing.T) {
+	root, m := cliManagedWorkspaceWithChild(t)
+	plan, err := runJSON[dryRunResult](t, "publish", "--review", "--title", "Review", "--description", "Details", "--dry-run", "--workspace", m.Workspace, "--json")
+	if err != nil || len(plan.Steps) != 2 || len(plan.Unverified) == 0 {
+		t.Fatalf("review plan %+v %v", plan, err)
+	}
+	for _, flag := range []string{"--review-status", "--refresh-reviews"} {
+		report, err := runJSON[struct {
+			State   string
+			Reviews []ws.Review
+		}](t, "publish", m.WorkspaceID, flag, "--workspace", root, "--json")
+		if err != nil || report.State != "ready" || len(report.Reviews) != 0 {
+			t.Fatalf("review status %+v %v", report, err)
+		}
+	}
+	if _, _, err := runCapturedOutput(t, "publish", "--workspace", root, "--title", "oops", "--json"); err == nil {
+		t.Fatal("accepted review text without review mode")
+	}
+}

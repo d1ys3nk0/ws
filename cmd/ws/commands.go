@@ -19,7 +19,7 @@ var commands = []commandDefinition{
 	{"rules", "[code|trust name|revoke name]", "Inspect and authorize configured rules.", nil, 0, 2},
 	{"add", "[workspace]", "Expand a managed workspace with selected repositories.", []string{"only", "expect", "dry-run"}, 0, 1},
 	{"diff", "[workspace]", "Inspect a combined managed workspace diff.", []string{"only", "stat", "committed", "patch"}, 0, 1},
-	{"publish", "[workspace]", "Publish workspace branches, children before root.", []string{"dry-run"}, 0, 1},
+	{"publish", "[workspace]", "Publish branches or manage remote reviews, children before root.", []string{"dry-run", "review", "title", "description", "review-status", "refresh-reviews"}, 0, 1},
 	{"export", "[workspace]", "Export a portable managed workspace snapshot.", nil, 0, 1},
 	{"restore", "<snapshot-file>", "Restore exact snapshot revisions without hooks.", []string{"name", "fetch", "dry-run"}, 1, 1},
 	{"cleanup", "[workspace]", "Finalize retained integration or discard after safety checks.", []string{"dry-run", "no-cd"}, 0, 1},
@@ -49,10 +49,15 @@ var commands = []commandDefinition{
 	{"_complete", "[kind]", "", nil, 0, 1},
 }
 var optionDescriptions = map[string]string{
-	"root-only": "Create just the root worktree under .wt or adopt an external root",
-	"expect":    "FILE  Require selected local trunks to match ws context --json",
-	"ff-only":   "Allow only fast-forwards and unchanged local-ahead trunks",
-	"select":    "CODES  Select rule codes or prefixes", "ignore": "CODES  Ignore rule codes or prefixes",
+	"review":          "Publish changed branches and open or reuse GitHub/GitLab reviews",
+	"title":           "TEXT  Title for new reviews (defaults to branch name)",
+	"description":     "TEXT  Description for new reviews",
+	"review-status":   "Show recorded reviews without contacting a forge",
+	"refresh-reviews": "Check remote integration and retain verified worktrees for cleanup",
+	"root-only":       "Create just the root worktree under .wt or adopt an external root",
+	"expect":          "FILE  Require selected local trunks to match ws context --json",
+	"ff-only":         "Allow only fast-forwards and unchanged local-ahead trunks",
+	"select":          "CODES  Select rule codes or prefixes", "ignore": "CODES  Ignore rule codes or prefixes",
 	"name": "NAME  Git branch name for the restored workspace", "fetch": "Fetch missing snapshot objects from trusted origins", "stat": "Show tracked diff statistics (default)", "committed": "Compare baseline to HEAD", "patch": "Include tracked patches", "keep": "Retain worktrees for later explicit cleanup", "adopt-config": "Adopt inspected execution configuration without running hooks",
 	"workspace": "PATH  Effective workspace context (default: current directory)", "existing-root": "PATH  Adopt a harness-created linked root worktree", "remove": "Remove the exact Workspace Steward-managed integration", "json": "Emit structured JSON", "color": "MODE  auto, always, or never", "help": "Show command help",
 	"dry-run": "Preview ordered effects and local blockers without mutation", "only": "NAMES  Select exact comma-separated children", "except": "NAMES  Exclude comma-separated children", "message": "SUBJECT  Squash commit subject", "ignore-hook-failures": "Continue after clean lifecycle hook command failures", "skip-hooks": "PHASES  Skip merge-before and/or merge-after", "skip-hook-git-hooks": "Disable Git hooks only inside merge lifecycle hooks", "force": "Back up and discard working content", "f": "Alias for --force", "no-cd": "Do not change the invoking shell directory", "verbose": "Show paths, checkpoints, and recovery detail", "all": "Include completed managed workspaces", "config-only": "Validate configuration without inspecting child checkouts", "base": "Select the canonical workspace", "retry-hook": "KEY  Exact repository/phase/id of an interrupted hook", "acknowledge-effects": "Confirm external hook effects have been inspected", "trunk": "BRANCH  Existing local trunk (default: current branch)",
@@ -115,6 +120,9 @@ func commandHelp(command string) string {
 }
 
 type options struct {
+	review, reviewStatus, refreshReviews bool
+	title, description                   string
+
 	rootOnly bool
 	expect   string
 
@@ -128,10 +136,10 @@ func parseArguments(args []string) (options, string, string, error) {
 	o := options{color: colorAuto}
 	fs := flag.NewFlagSet("ws", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	for name, p := range map[string]*string{"expect": &o.expect, "select": &o.selectRules, "ignore": &o.ignoreRules, "name": &o.name, "workspace": &o.workspace, "existing-root": &o.existingRoot, "only": &o.only, "except": &o.except, "message": &o.message, "skip-hooks": &o.skipHooks, "retry-hook": &o.retryHook, "trunk": &o.trunk} {
+	for name, p := range map[string]*string{"title": &o.title, "description": &o.description, "expect": &o.expect, "select": &o.selectRules, "ignore": &o.ignoreRules, "name": &o.name, "workspace": &o.workspace, "existing-root": &o.existingRoot, "only": &o.only, "except": &o.except, "message": &o.message, "skip-hooks": &o.skipHooks, "retry-hook": &o.retryHook, "trunk": &o.trunk} {
 		fs.StringVar(p, name, "", optionDescriptions[name])
 	}
-	for name, p := range map[string]*bool{"root-only": &o.rootOnly, "ff-only": &o.ffOnly, "stat": &o.stat, "committed": &o.committed, "patch": &o.patch, "keep": &o.keep, "adopt-config": &o.adoptConfig, "fetch": &o.fetch, "json": &o.json, "dry-run": &o.dry, "force": &o.force, "f": &o.force, "remove": &o.remove, "skip-hook-git-hooks": &o.skipHookGit, "ignore-hook-failures": &o.ignoreHookFailures, "no-cd": &o.noCD, "verbose": &o.verbose, "all": &o.all, "config-only": &o.configOnly, "base": &o.base, "acknowledge-effects": &o.acknowledge, "help": &o.help} {
+	for name, p := range map[string]*bool{"review": &o.review, "review-status": &o.reviewStatus, "refresh-reviews": &o.refreshReviews, "root-only": &o.rootOnly, "ff-only": &o.ffOnly, "stat": &o.stat, "committed": &o.committed, "patch": &o.patch, "keep": &o.keep, "adopt-config": &o.adoptConfig, "fetch": &o.fetch, "json": &o.json, "dry-run": &o.dry, "force": &o.force, "f": &o.force, "remove": &o.remove, "skip-hook-git-hooks": &o.skipHookGit, "ignore-hook-failures": &o.ignoreHookFailures, "no-cd": &o.noCD, "verbose": &o.verbose, "all": &o.all, "config-only": &o.configOnly, "base": &o.base, "acknowledge-effects": &o.acknowledge, "help": &o.help} {
 		fs.BoolVar(p, name, false, optionDescriptions[name])
 	}
 	fs.Var(&o.color, "color", optionDescriptions["color"])
@@ -246,6 +254,12 @@ func parseArguments(args []string) (options, string, string, error) {
 	}
 	if command == "restore" && o.name == "" {
 		return o, command, arg, fmt.Errorf("restore requires --name")
+	}
+	if o.review && (o.reviewStatus || o.refreshReviews) || o.reviewStatus && o.refreshReviews {
+		return o, command, arg, fmt.Errorf("choose only one review operation")
+	}
+	if !o.review && (o.title != "" || o.description != "") {
+		return o, command, arg, fmt.Errorf("--title and --description require --review")
 	}
 	if o.keep && o.force {
 		return o, command, arg, fmt.Errorf("--keep and --force are mutually exclusive")

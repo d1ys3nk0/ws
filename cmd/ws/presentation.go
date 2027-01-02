@@ -610,6 +610,15 @@ func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 		return renderPushTree(out, value.Workspace, value.Push, value.Complete, style)
 	case pullResult:
 		return renderPullTree(out, value, style)
+	case reviewResult:
+		fmt.Fprintf(out, "Workspace %s (%s)\n", value.WorkspaceID, value.State)
+		if len(value.Reviews) == 0 {
+			fmt.Fprintln(out, "No reviews recorded.")
+		}
+		for _, review := range value.Reviews {
+			fmt.Fprintf(out, "%s  %s  %s  %s\n", review.Repository, review.URL, review.State, review.Verification)
+		}
+		return nil
 	case publicationResult:
 		for _, r := range value.Repositories {
 			fmt.Fprintf(out, "%s %s %s\n", r.Name, r.Ref, r.SHA)

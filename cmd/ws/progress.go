@@ -62,6 +62,9 @@ type terminalProgress struct {
 }
 
 func newTerminalProgress(command string, o options, style humanStyle) *terminalProgress {
+	if o.review || o.reviewStatus || o.refreshReviews {
+		return nil
+	}
 	switch command {
 	case "add", "bootstrap", "check", "cleanup", "clone", "create", "diff", "drop", "fetch",
 		"list", "merge", "prune", "publish", "pull", "push", "recover", "refresh", "restore", "status":
