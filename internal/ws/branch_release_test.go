@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,12 @@ import (
 
 func TestCleanupRetryPreservesRecreatedManagedBranch(t *testing.T) {
 	e := fixture(t, 0)
+	e.Config.Root.Hooks = Hooks{HookDropBefore: {{ID: "gate", Shell: "true"}}}
+	saveContractConfig(t, e)
+	e, err := Open(e.Root, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
 	m, err := e.Create("reused-after-removal")
 	if err != nil {
 		t.Fatal(err)
@@ -18,6 +25,7 @@ func TestCleanupRetryPreservesRecreatedManagedBranch(t *testing.T) {
 	}
 	r := &m.Repositories[0]
 	m.State, r.Intent = StateDiscardFinalizing, IntentRemove
+	m.Hooks["root/drop-before/gate"] = HookState{Status: "complete"}
 	if err := e.store.save(m); err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +38,22 @@ func TestCleanupRetryPreservesRecreatedManagedBranch(t *testing.T) {
 	m, err = e.Select(m.WorkspaceID, e.Root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	plan := e.CleanupPlan(m)
+	recordPending := false
+	for _, step := range plan.Steps {
+		if step.Repository != "root" {
+			continue
+		}
+		switch step.Phase {
+		case HookDropBefore, "cleanup":
+			t.Errorf("preview planned an action on the recreated worktree: %+v", step)
+		case "record-release":
+			recordPending = step.Checkpoint == "pending"
+		}
+	}
+	if !recordPending || len(plan.Blockers) != 0 || m.State != StateDiscardFinalizing || m.Repositories[0].Removed {
+		t.Errorf("preview did not leave only a release record to update: %+v", plan)
 	}
 	if err := e.Cleanup(m); err != nil {
 		t.Fatal(err)

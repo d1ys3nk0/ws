@@ -50,6 +50,7 @@ func (e *Engine) cleanupPlan(m *Manifest) (OperationPlan, error) {
 	validation := *e
 	validation.Force = false
 	checkpoints := make(map[string]string, len(m.Repositories))
+	recordRelease := make(map[string]bool)
 	progress := progressFor(e.Progress, "preflight", m.Repositories, stateName)
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
@@ -62,6 +63,11 @@ func (e *Engine) cleanupPlan(m *Manifest) (OperationPlan, error) {
 			block(err)
 		} else if r.Removed {
 			checkpoints[name] = "complete"
+		} else if released, err := branchReleaseComplete(m, r); err != nil {
+			checkpoints[name] = "blocked"
+			block(err)
+		} else if released {
+			recordRelease[name] = true
 		}
 		progress.preview(before, plan.Blockers)
 	}
@@ -82,7 +88,7 @@ func (e *Engine) cleanupPlan(m *Manifest) (OperationPlan, error) {
 		}
 	}
 	canRunDropBefore := func(r RepoState) bool {
-		if r.Removed || r.Intent == IntentRelease {
+		if r.Removed || recordRelease[r.Repository.Name] || r.Intent == IntentRelease {
 			return false
 		}
 		if r.Intent == IntentRemove {
@@ -100,11 +106,13 @@ func (e *Engine) cleanupPlan(m *Manifest) (OperationPlan, error) {
 		if discard && i != 0 && canRunDropBefore(r) {
 			hooks(r, HookDropBefore, r.Path)
 		}
-		effect := "remove owned worktree and branch"
-		if r.CheckoutCustody == "external" {
+		phase, effect := "cleanup", "remove owned worktree and branch"
+		if recordRelease[r.Repository.Name] {
+			phase, effect = "record-release", "record completed worktree release"
+		} else if r.CheckoutCustody == "external" {
 			effect = "release workspace ownership of external checkout"
 		}
-		plan.Steps = append(plan.Steps, PlanStep{Phase: "cleanup", Repository: r.Repository.Name, Target: r.Path, Effect: effect, Checkpoint: checkpoints[r.Repository.Name]})
+		plan.Steps = append(plan.Steps, PlanStep{Phase: phase, Repository: r.Repository.Name, Target: r.Path, Effect: effect, Checkpoint: checkpoints[r.Repository.Name]})
 		if discard {
 			hooks(r, HookDropAfter, r.Origin)
 		}
