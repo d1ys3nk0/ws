@@ -30,8 +30,14 @@ func workspaceBranch(m *ws.Manifest) string {
 type pathResult struct {
 	Path string `json:"path"`
 }
+type cleanupEligibility struct {
+	Eligible bool     `json:"eligible"`
+	Code     string   `json:"blocker_code,omitempty"`
+	Blockers []string `json:"blockers"`
+}
 type inspectionResult struct {
-	ConfigurationDrift []string `json:"configuration_drift,omitempty"`
+	Cleanup            *cleanupEligibility `json:"cleanup,omitempty"`
+	ConfigurationDrift []string            `json:"configuration_drift,omitempty"`
 	treeResult
 	Lifecycle *statusResult `json:"lifecycle,omitempty"`
 	verbose   bool
@@ -81,6 +87,13 @@ func inspectStatus(e *ws.Engine, selector, context string, verbose bool) (inspec
 			lifecycle.State = ws.Lifecycle(operationLabel(m))
 		}
 		result.Lifecycle = &lifecycle
+		observer := *e
+		observer.Progress = nil
+		plan := observer.CleanupPlan(m)
+		result.Cleanup = &cleanupEligibility{Eligible: m.State != ws.StateDropped && len(plan.Blockers) == 0, Code: plan.BlockerCode, Blockers: plan.Blockers}
+		if m.State == ws.StateDropped {
+			result.Cleanup.Code = "finalized"
+		}
 	}
 	return result, nil
 }
@@ -221,6 +234,13 @@ func renderInspectionDetails(out io.Writer, v inspectionResult, style humanStyle
 		}
 	}
 	if v.Lifecycle != nil {
+		if v.Cleanup != nil && v.Cleanup.Eligible {
+			fmt.Fprintln(out, "Ready for cleanup.")
+		} else if v.Cleanup != nil && v.verbose {
+			for _, blocker := range v.Cleanup.Blockers {
+				fmt.Fprintln(out, "Cleanup blocked:", blocker)
+			}
+		}
 		if v.Lifecycle.State != "ready" {
 			completed, removed := 0, 0
 			for _, r := range v.Lifecycle.Repositories {

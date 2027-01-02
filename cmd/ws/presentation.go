@@ -172,6 +172,7 @@ type refreshResult struct {
 }
 
 type dropRepositoryResult struct {
+	Source  string `json:"source,omitempty"`
 	Name    string `json:"name"`
 	Removed bool   `json:"removed"`
 }
@@ -361,7 +362,7 @@ func newRefreshResult(m *ws.Manifest) refreshResult {
 func newDropResult(m *ws.Manifest) dropResult {
 	repositories := make([]dropRepositoryResult, 0, len(m.Repositories))
 	for _, repository := range m.Repositories {
-		repositories = append(repositories, dropRepositoryResult{Name: repository.Repository.Name, Removed: repository.Removed})
+		repositories = append(repositories, dropRepositoryResult{Source: repository.Source, Name: repository.Repository.Name, Removed: repository.Removed})
 	}
 	return dropResult{WorkspaceID: m.WorkspaceID, State: m.State, Repositories: repositories, Backups: append([]string{}, m.Backups...)}
 }
@@ -582,6 +583,9 @@ func pullTreeRow(label string, repository ws.PullRepositoryResult, showTrunk boo
 
 func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 	switch value := result.(type) {
+	case cleanupResult:
+		_, err := fmt.Fprintf(out, "Cleanup complete for %s.\n", value.WorkspaceID)
+		return err
 	case ws.CheckoutContext:
 		fmt.Fprintf(out, "%s %s  %s  %s\nCanonical root: %s\n", value.Context, value.Repository, value.Branch, value.Head, value.CanonicalRoot)
 		if value.WorkspaceID != "" {
@@ -750,6 +754,10 @@ func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 		_, err := fmt.Fprintf(out, "%s workspace %s (%d repositories).\n", style.paint(semanticGreen, "Refreshed"), value.WorkspaceID, len(value.Repositories))
 		return err
 	case dropResult:
+		if value.State == ws.StateDiscarded {
+			_, err := fmt.Fprintf(out, "Discard recorded for %s. Worktrees retained until cleanup.\n", value.WorkspaceID)
+			return err
+		}
 		removed := 0
 		for _, repository := range value.Repositories {
 			if repository.Removed {

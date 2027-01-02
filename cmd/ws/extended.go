@@ -127,7 +127,13 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 	if command == "publish" {
 		return true, output(newPublicationResult(m))
 	}
-	return true, output(commandResult{Command: command, Complete: true, Workspace: e.Root})
+	return true, output(cleanupResult{commandResult: commandResult{Command: command, Complete: true, Workspace: e.Root}, WorkspaceID: m.WorkspaceID, State: m.State})
+}
+
+type cleanupResult struct {
+	commandResult
+	WorkspaceID string       `json:"workspace_id"`
+	State       ws.Lifecycle `json:"state"`
 }
 
 type publicationRepositoryResult struct {

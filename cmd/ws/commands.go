@@ -22,7 +22,7 @@ var commands = []commandDefinition{
 	{"publish", "[workspace]", "Publish workspace branches, children before root.", []string{"dry-run"}, 0, 1},
 	{"export", "[workspace]", "Export a portable managed workspace snapshot.", nil, 0, 1},
 	{"restore", "<snapshot-file>", "Restore exact snapshot revisions without hooks.", []string{"name", "fetch", "dry-run"}, 1, 1},
-	{"cleanup", "[workspace]", "Remove retained integrated worktrees and finalize.", []string{"dry-run", "no-cd"}, 0, 1},
+	{"cleanup", "[workspace]", "Finalize retained integration or discard after safety checks.", []string{"dry-run", "no-cd"}, 0, 1},
 	{"create", "[name]", "Create a managed workspace from local trunks or an existing root.", []string{"root-only", "expect", "existing-root", "only", "except", "dry-run", "no-cd"}, 0, 1},
 	{"integrate", "<codex|claude|opencode>", "Install or remove project-local harness integration.", []string{"dry-run", "remove"}, 1, 1},
 	{"switch", "[workspace]", "Enter a managed workspace or the base workspace.", []string{"base", "no-cd"}, 0, 1},
@@ -31,7 +31,7 @@ var commands = []commandDefinition{
 	{"list", "", "List active managed workspaces and their working state.", []string{"all", "verbose"}, 0, 0},
 	{"refresh", "[workspace]", "Merge local trunks into a managed workspace.", []string{"dry-run"}, 0, 1},
 	{"merge", "[workspace]", "Integrate a managed workspace, remove worktrees, and finalize.", []string{"keep", "dry-run", "message", "ignore-hook-failures", "skip-hooks", "skip-hook-git-hooks", "no-cd"}, 0, 1},
-	{"drop", "[workspace]", "Remove owned managed workspace resources.", []string{"dry-run", "force", "f", "no-cd"}, 0, 1},
+	{"drop", "[workspace]", "Discard the workspace or retain it for later cleanup.", []string{"keep", "dry-run", "force", "f", "no-cd"}, 0, 1},
 	{"fetch", "", "Update cached remote trunk refs.", []string{"dry-run"}, 0, 0},
 	{"sync", "", "Pull all canonical trunks, then push only if every pull succeeds.", []string{"dry-run"}, 0, 0},
 	{"pull", "", "Clone missing children and update canonical trunks by rebase.", []string{"dry-run", "ff-only"}, 0, 0},
@@ -53,7 +53,7 @@ var optionDescriptions = map[string]string{
 	"expect":    "FILE  Require selected local trunks to match ws context --json",
 	"ff-only":   "Allow only fast-forwards and unchanged local-ahead trunks",
 	"select":    "CODES  Select rule codes or prefixes", "ignore": "CODES  Ignore rule codes or prefixes",
-	"name": "NAME  Git branch name for the restored workspace", "fetch": "Fetch missing snapshot objects from trusted origins", "stat": "Show tracked diff statistics (default)", "committed": "Compare baseline to HEAD", "patch": "Include tracked patches", "keep": "Retain integrated worktrees for later cleanup", "adopt-config": "Adopt inspected execution configuration without running hooks",
+	"name": "NAME  Git branch name for the restored workspace", "fetch": "Fetch missing snapshot objects from trusted origins", "stat": "Show tracked diff statistics (default)", "committed": "Compare baseline to HEAD", "patch": "Include tracked patches", "keep": "Retain worktrees for later explicit cleanup", "adopt-config": "Adopt inspected execution configuration without running hooks",
 	"workspace": "PATH  Effective workspace context (default: current directory)", "existing-root": "PATH  Adopt a harness-created linked root worktree", "remove": "Remove the exact Workspace Steward-managed integration", "json": "Emit structured JSON", "color": "MODE  auto, always, or never", "help": "Show command help",
 	"dry-run": "Preview ordered effects and local blockers without mutation", "only": "NAMES  Select exact comma-separated children", "except": "NAMES  Exclude comma-separated children", "message": "SUBJECT  Squash commit subject", "ignore-hook-failures": "Continue after clean lifecycle hook command failures", "skip-hooks": "PHASES  Skip merge-before and/or merge-after", "skip-hook-git-hooks": "Disable Git hooks only inside merge lifecycle hooks", "force": "Back up and discard working content", "f": "Alias for --force", "no-cd": "Do not change the invoking shell directory", "verbose": "Show paths, checkpoints, and recovery detail", "all": "Include completed managed workspaces", "config-only": "Validate configuration without inspecting child checkouts", "base": "Select the canonical workspace", "retry-hook": "KEY  Exact repository/phase/id of an interrupted hook", "acknowledge-effects": "Confirm external hook effects have been inspected", "trunk": "BRANCH  Existing local trunk (default: current branch)",
 }
@@ -109,7 +109,7 @@ func commandHelp(command string) string {
 		b.WriteString("\nWorkspace selectors accept an exact workspace ID or path. Omitted selectors use\n--workspace, otherwise the current directory. Flags may follow arguments.\n")
 	}
 	if command == "merge" {
-		b.WriteString("\nExample: ws merge ws-0123456789abcdef0123456789abcdef --message \"feat: improve search\"\nMerge integrates locally, then cleans up and runs finalization hooks.\n--keep retains integrated worktrees until ws cleanup; cleanup deletes ignored\ncontent without backups. Repair a failure and rerun the same command to resume.\n")
+		b.WriteString("\nExample: ws merge ws-0123456789abcdef0123456789abcdef --message \"feat: improve search\"\nMerge integrates locally, then cleans up and runs finalization hooks.\n--keep retains integrated worktrees until ws cleanup; cleanup blocks on ignored\nfiles. Repair a failure and rerun the same command to resume.\n")
 	}
 	return b.String()
 }
@@ -246,6 +246,9 @@ func parseArguments(args []string) (options, string, string, error) {
 	}
 	if command == "restore" && o.name == "" {
 		return o, command, arg, fmt.Errorf("restore requires --name")
+	}
+	if o.keep && o.force {
+		return o, command, arg, fmt.Errorf("--keep and --force are mutually exclusive")
 	}
 	if command == "add" && o.only == "" {
 		return o, command, arg, fmt.Errorf("add requires --only")

@@ -198,3 +198,38 @@ func TestCanonicalMutationExcludesSyncAndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRetainedDiscardEligibility(t *testing.T) {
+	root, m := cliManagedWorkspaceWithChild(t)
+	inspect := func(eligible bool) {
+		t.Helper()
+		report, err := runJSON[struct {
+			Cleanup struct {
+				Eligible bool
+				Blockers []string
+			}
+		}](t, "status", "--workspace", m.Workspace, "--json")
+		if err != nil || report.Cleanup.Eligible != eligible || !eligible && len(report.Cleanup.Blockers) == 0 {
+			t.Fatalf("cleanup: %+v %v", report, err)
+		}
+	}
+	inspect(false)
+	report, err := runJSON[dropResult](t, "drop", "--keep", "--json", "--workspace", m.Workspace)
+	if err != nil || report.State != "discarded" {
+		t.Fatalf("drop: %+v %v", report, err)
+	}
+	inspect(true)
+	dirty := filepath.Join(m.Workspace, "later")
+	if err := os.WriteFile(dirty, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	inspect(false)
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := runJSON[commandResult](t, "cleanup", m.WorkspaceID, "--workspace", root, "--json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

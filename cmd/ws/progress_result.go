@@ -214,6 +214,10 @@ func (p *terminalProgress) accept(result any) bool {
 		}
 		fmt.Fprintln(out, "Workspace "+v.WorkspaceID)
 	case dropResult:
+		if v.State == ws.StateDiscarded {
+			fmt.Fprintf(out, "Workspace %s · discard recorded, worktrees retained\n", v.WorkspaceID)
+			return true
+		}
 		for _, r := range v.Repositories {
 			if r.Removed {
 				row(r.Name).state = "removed"
