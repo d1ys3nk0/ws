@@ -1,6 +1,22 @@
 # Recovery
 
-Workspace Steward persists intent before each resource mutation. Repair the reported condition and rerun the same command with the exact Workspace ID or workspace path; completed checkpoints are not repeated.
+Workspace Steward records lifecycle checkpoints in the Git common directory. Start with `ws list --all --json` and `ws status <workspace-id> --json`. Keep the ID for retries, especially when a path has been released or reused.
+
+## Lifecycle and interruptions
+
+| State | Action |
+| --- | --- |
+| `creating` | Retry creation with the recorded name, original selection and any external root. Use the generated name from the record if the first request omitted it. |
+| `ready` | Inspect, edit, add repositories, publish or choose an integration or discard operation. |
+| `expanding`, `refreshing`, `restoring` | Repair the reported blocker and retry the original operation. Expansion requires the same requested child set. |
+| `merging` | Inspect the frozen revisions and retry merge with the recorded options. |
+| `integrated`, `discarded`, `remote-integrated` | Worktrees are retained. Check eligibility before authorizing cleanup. |
+| `merge-finalizing`, `discard-finalizing`, `remote-finalizing`, `dropping` | Resume the command that started release. Use `cleanup` for retained workspaces. |
+| `dropped` | Release is complete. Read `lifecycle.disposition` in status for the outcome. |
+
+Recovery can be required in any interrupted phase. Inspect repository intents, errors, hooks and configuration drift alongside the state. Review changed hook definitions before using `ws recover <workspace-id> --adopt-config`. Inspect the returned retry command before running it.
+
+The canonical workspace lock coordinates Workspace Steward writers. It cannot lock unrelated Git clients or make independent repositories atomic. Stop conflicting external operations before retrying. After a partial sync, inspect each pull result, resolve or abort interrupted rebases, then retry. Earlier successful updates and publications remain in place. A failed pull phase prevents every push in that sync.
 
 ## Harness adoption
 
@@ -30,7 +46,13 @@ Configuration adoption and hook retry are separate operations. Use `--dry-run` w
 
 Merge freezes source and target revisions before changing trunks. It integrates children in dependency order and the root last, then releases worktrees. Retry preserves the recorded merge subject and does not duplicate completed integration.
 
-`merge --keep` records retention before integration. Run `cleanup <workspace-id>` later; cleanup verifies source revisions and that integration commits remain reachable before removing Workspace Steward-owned resources. External root directories and externally owned branches are never removed.
+`ws merge --keep` records retention before local integration. Cleanup checks source revisions and the reachability of integration commits. For remote squash integration, use [review verification](automation.md#review-verification). A failed refresh blocks removal until evidence is verified again.
+
+`ws drop --keep` records the discard decision and current revisions without removing files or running release hooks. It can retain dirty files. Repeating the command cannot replace the original decision with a newer revision. It cannot be combined with `--force`.
+
+Inspect `cleanup.eligible`, `cleanup.blocker_code` and `cleanup.blockers` with `ws status <workspace-id> --json`. Preview `ws cleanup <workspace-id> --dry-run --json` before running it without the preview flag. Eligibility is a point-in-time check. Cleanup rechecks ownership, revisions, checkout state and evidence. Preserve new commits and any tracked edits, untracked or ignored files outside the affected worktrees before restoring the recorded state. Inspect locked worktrees and unexpected nested checkouts individually. External root directories and externally owned branches are never removed.
+
+Branch release and its completion marker share a Git ref transaction. After an interruption, a `record-release` plan step updates the manifest without deleting a replacement checkout or branch. Older releases lack that marker. Inspect manually if a branch was recreated during a previous binary's interrupted cleanup.
 
 `drop --force` is destructive to workspace content but creates filesystem and Git recovery evidence first. Inspect the dry run and affected resources before confirming.
 

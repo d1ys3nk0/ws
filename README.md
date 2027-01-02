@@ -1,9 +1,10 @@
 # Workspace Steward
 
-Workspace Steward manages one workspace across a root Git repository and any configured child repositories. A Managed Workspace has two distinct values:
+Workspace Steward manages one workspace across a root Git repository and any configured child repositories. Each Managed Workspace has three distinct values.
 
-- Workspace ID: an opaque `ws-<32 lowercase hex>` identifier used by Workspace Steward commands and persisted state.
-- Workspace Name: the Git branch shared by every repository in the workspace. It is not an identity or command selector.
+- The Workspace ID is an opaque `ws-<32 lowercase hex>` identifier used by Workspace Steward commands and persisted state.
+- The Workspace Name is the shared Git branch name. Use an ID or path to select a workspace.
+- The Workspace Path is its absolute root directory. Read it from `ws create --json` or `ws path`.
 
 Workspace Steward keeps project policy in lifecycle hooks and Git history in Git.
 
@@ -19,7 +20,67 @@ Clone an existing workspace with `ws clone <remote> [destination]`. Workspace St
 
 If you cloned the root with Git and it already has a `workspace.yml`, run `ws pull` from that checkout to clone missing children and update existing checkouts. For a new workspace, run `ws init`, declare the children in `workspace.yml`, and run `ws bootstrap` to populate missing checkouts while keeping existing revisions.
 
-See [configuration](docs/configuration.md) for the complete schema and hook contract.
+See [configuration](docs/configuration.md) for the schema and hook contract and [automation](docs/automation.md) for the JSON interface, review providers and migration notes.
+
+## Choose a workflow
+
+Start each example in the canonical root. These examples use Bash navigation so that `ws create` enters the new checkout. For Zsh use `eval "$(ws shell init zsh)"`. Without navigation, change to the reported workspace path after creation.
+
+### Integrate locally
+
+```sh
+eval "$(ws shell init bash)"
+ws pull --ff-only
+ws create 270102143025-improve-auth --root-only
+ws add --only api,web
+ws context --json
+# Edit, test and commit in the selected worktrees.
+ws status
+ws diff
+ws merge --keep
+# When the retained checkout can be removed, inspect the plan first.
+ws cleanup --dry-run
+ws cleanup
+```
+
+Local integration squashes changes into canonical trunks. Run `ws push` separately to publish those trunks.
+
+### Publish for review
+
+```sh
+eval "$(ws shell init bash)"
+ws pull --ff-only
+ws create 270102151030-update-api --only api,web
+# Edit, test and commit in the selected worktrees.
+ws diff
+ws publish --review --title "Update the API" --description "Includes the web client"
+ws publish --review-status --json
+# After the reviews merge, verify the remote results.
+ws publish --refresh-reviews --json
+ws status --json
+# Proceed only when cleanup.eligible is true and removal is authorized.
+ws cleanup
+```
+
+Use plain `ws publish` to push branches without opening reviews. Neither publication nor review creation grants cleanup eligibility.
+
+### Discard and retain
+
+```sh
+eval "$(ws shell init bash)"
+ws pull --ff-only
+ws create 270102154500-experiment --root-only
+ws add --only api,web
+ws status
+ws diff
+ws drop --keep
+# Preserve any outstanding files before requesting cleanup.
+ws status --json
+ws cleanup --dry-run
+ws cleanup
+```
+
+No timeout, session close or disconnect triggers cleanup.
 
 ## Moving from VCM
 
@@ -27,7 +88,7 @@ Finish or abandon active workspaces with VCM and remove its harness integrations
 
 ## Create a workspace
 
-Manual creation keeps Workspace Steward in custody of the root worktree and its branch:
+New worktrees live under the original canonical root in `.wt/<name>/`, even when creation starts inside another workspace. Children keep their configured paths relative to the managed root. Workspace Steward uses a Git-local exclusion for `.wt/` and stores lifecycle records in the Git common directory. For example, the following command creates `.wt/improve-search/` and a branch called `improve-search`.
 
 ```sh
 ws create improve-search
@@ -39,7 +100,7 @@ A harness can create the root linked worktree and then ask Workspace Steward to 
 ws create --existing-root /path/to/linked-root
 ```
 
-The existing root must be clean, registered, non-canonical, from the same Git common directory, and exactly at the configured root trunk. An attached root branch is reused and remains harness-owned. For a detached root, an explicit name is used when supplied; otherwise Workspace Steward generates `YYMMDDHHMMSS-<12-character-root-HEAD>` in UTC. Workspace Steward records custody before attaching that generated branch so an interrupted attempt can be resumed safely.
+The existing root must be clean, registered, non-canonical, from the same Git common directory, and exactly at the configured root trunk. An attached root branch is reused and remains harness-owned. For a detached root or normal creation, omit the name to generate a UTC `YYMMDDHHMMSS` time tag with a random suffix. Workspace Steward records custody before attaching that generated branch so an interrupted attempt can be resumed safely.
 
 Workspace Steward creates each selected child worktree on the same Workspace Name and runs lifecycle hooks only after the required checkpoints are durable. `--only` selects exact comma-separated children; `--except` excludes them. Dependencies must be selected explicitly.
 
@@ -73,15 +134,19 @@ ws merge ws-0123456789abcdef0123456789abcdef
 
 | Command | Purpose |
 | --- | --- |
+| `context` | Resolve the checkout, registered repository, selection and canonical baselines |
 | `list [--all]` | List active Managed Workspaces; include completed records with `--all` |
 | `status [workspace]` | Inspect trees, divergence, lifecycle checkpoints, and hook failures |
 | `add [workspace] --only api,web` | Add selected child repositories |
 | `diff [workspace]` | Compare recorded baselines with tracked workspace contents |
 | `refresh [workspace]` | Merge local trunks into workspace branches |
 | `publish [workspace]` | Publish frozen workspace revisions, children before root |
-| `merge [workspace]` | Gate and squash into local trunks, then release resources |
-| `cleanup [workspace]` | Remove a retained integrated workspace |
-| `drop [workspace]` | Release an unneeded workspace; `--force` preserves recovery evidence |
+| `publish [workspace] --review` | Open or reuse reviews for changed repositories |
+| `publish [workspace] --review-status` | Read saved reviews locally |
+| `publish [workspace] --refresh-reviews` | Verify remote integration and record the results |
+| `merge [workspace] [--keep]` | Squash into local trunks and optionally retain worktrees |
+| `cleanup [workspace]` | Finalize retained local integration, verified remote integration or discard |
+| `drop [workspace] [--keep]` | Release immediately or retain a discard decision |
 | `path [workspace]` | Print the selected checkout path |
 | `switch [workspace]` | Enter the selected checkout through shell integration |
 
@@ -95,11 +160,17 @@ Lifecycle hooks receive workspace-oriented context including `WS_WORKSPACE_ID`, 
 
 Hooks must be idempotent, leave their checkout clean when successful, and own staging and committing their outputs. See [configuration](docs/configuration.md) and [recovery](docs/recovery.md).
 
-## Safety and development
+## Canonical synchronization
+
+`ws fetch` updates remote references without integrating them into local trunks. Use `ws pull --ff-only` for unattended updates. It clones missing children, fast-forwards behind trunks and leaves clean local-ahead trunks unpublished. A divergent or unsafe checkout blocks that repository. Inspect the results before continuing. This mode never stashes, resets or rebases.
+
+`ws sync` runs the default pull and then push under one workspace lock. A failure anywhere in the pull phase skips the entire push phase. Successful updates remain in place. A later push rejection leaves earlier pushes published. No command automatically force-pushes.
 
 `ws pull` processes canonical child repositories in dependency order, then updates the canonical root. It clones missing children at their configured trunks and fetches and rebases existing checkouts. The repository results show the outcome for every checkout. If any fail, the command exits with status 1 after trying the others. Fix the reported problems and rerun `ws pull`. Successful clones and updates stay in place, and interrupted rebases are left for you to resolve or abort. `ws pull --dry-run` previews the local checks and planned operations.
 
 `ws push` publishes each configured child trunk in dependency order, then the root trunk. The human result shows the outcome and commit for each published trunk. It reports and skips checkouts without an `origin`. If a push fails or a child's origin differs from `workspace.yml`, earlier successful pushes stay published. `ws push --dry-run` previews the order and skips using local information.
+
+## Safety and development
 
 Workspace Steward records checkout custody and branch custody independently. Audit and prune authorize registered external roots and externally owned branches but never offer to delete them. Destructive cleanup verifies ownership, path, branch, revision, worktree cleanliness, and nested repositories before mutation.
 

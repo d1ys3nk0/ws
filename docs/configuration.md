@@ -22,6 +22,18 @@ Repository names are stable configuration identities. Paths are relative to the 
 
 By default creation selects the root and every child. `--only api,web` selects exactly those children and `--except devtools` selects all other children. The root is always selected. Dependencies must be present in the selection.
 
+Use `--root-only` to defer all children. Add them with `ws add --only api,web`. Include each dependency in the request unless it already belongs to the workspace. Repeating an existing selection succeeds without recreating worktrees. Expansion preserves existing edits. If a configured root `create-after` hook requires a clean checkout, save root changes before expanding.
+
+## Managed paths
+
+Reserve the top-level `.wt` directory in the root, including case variants. Keep it out of tracked trees and child paths. Workspace Steward checks the directory and its ancestors, rejects unsafe reuse and symlink aliases, and uses the canonical Git common directory's `info/exclude` for local exclusion. No tracked ignore file is required.
+
+Valid Git branch names matching `^[a-z0-9][a-z0-9._-]{0,119}$` use the literal name unless the stem is a reserved device name. Other valid names, including names with slashes, use `.branch-` followed by the hexadecimal SHA-256 digest of the name. The Git branch retains the original spelling. Always consume the returned path.
+
+## Remote reviews
+
+Each repository uses its own origin and configured trunk. Authenticate the provider CLI for the origin host outside Workspace Steward. Keep credentials out of configuration, command arguments and hook output. See [review verification](automation.md#review-verification) for provider selection and cleanup requirements.
+
 ## Lifecycle hooks
 
 Supported phases are `create-before`, `create-after`, `merge-before`, `merge-after`, `drop-before`, and `drop-after`. Hook definitions have a stable `id` and one configured runner. Hooks run in dependency order where required and are checkpointed individually for safe retry.
