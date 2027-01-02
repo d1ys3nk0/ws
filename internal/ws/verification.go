@@ -83,6 +83,9 @@ func (e *Engine) VerificationContext(cwd, only, except string) (string, []verify
 		rootAvailable = rootAvailable && ok && !state.Removed && e.owned(managed, &state) == nil
 	}
 	rootTarget := verify.Target{Name: "root", Path: root, RelativePath: ".", Root: true, Available: rootAvailable}
+	if !inManaged {
+		rootTarget.Boundaries = append(rootTarget.Boundaries, worktreeDirectory)
+	}
 	for _, r := range cfg.Children {
 		rootTarget.Boundaries = append(rootTarget.Boundaries, filepath.ToSlash(r.Path))
 	}

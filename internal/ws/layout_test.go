@@ -231,3 +231,131 @@ func TestManagedLayoutExternalRootExpansionPreservesWork(t *testing.T) {
 		t.Fatalf("expansion changed external files: %q, %v", content, err)
 	}
 }
+
+func TestReservedLayoutRejectsIncomingCanonicalTree(t *testing.T) {
+	for _, tt := range []struct {
+		name, path string
+		ffOnly     bool
+	}{
+		{name: "fast-forward", path: ".wt/keep/local.txt", ffOnly: true},
+		{name: "rebase", path: ".WT"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := fixture(t, 0)
+			active, err := e.Create("keep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sentinel := filepath.Join(active.Workspace, "local.txt")
+			put(t, sentinel, "my uncommitted changes")
+			remote := mustGit(t, e.Root, "remote", "get-url", "origin")
+			seed := filepath.Join(t.TempDir(), "seed")
+			mustGit(t, e.Root, "clone", remote, seed)
+			incoming := filepath.Join(seed, tt.path)
+			if err := os.MkdirAll(filepath.Dir(incoming), 0755); err != nil {
+				t.Fatal(err)
+			}
+			commitFile(t, seed, tt.path, "incoming file")
+			mustGit(t, seed, "push", "origin", "main")
+			before := mustGit(t, e.Root, "rev-parse", "HEAD")
+			var rows []PullRepositoryResult
+			if tt.ffOnly {
+				rows, err = e.PullFastForward()
+			} else {
+				rows, err = e.Pull()
+			}
+			if err == nil || len(rows) != 1 || rows[0].Code != "reserved_worktree_path" {
+				t.Fatalf("canonical pull did not reject reserved path: %+v, %v", rows, err)
+			}
+			if after := mustGit(t, e.Root, "rev-parse", "HEAD"); after != before {
+				t.Fatalf("canonical checkout advanced to %s, expected %s", after, before)
+			}
+			got, err := os.ReadFile(sentinel)
+			if err != nil || string(got) != "my uncommitted changes" {
+				t.Fatalf("uncommitted changes in another workspace were modified: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestReservedLayoutRejectsReplayingLocalWorktreePath(t *testing.T) {
+	e := fixture(t, 0)
+	active, err := e.Create("keep-rebase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(active.Workspace, "local.txt")
+	put(t, sentinel, "my uncommitted changes")
+	remote := mustGit(t, e.Root, "remote", "get-url", "origin")
+	seed := filepath.Join(t.TempDir(), "seed")
+	mustGit(t, e.Root, "clone", remote, seed)
+	path := ".wt/keep-rebase/local.txt"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, path)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, seed, path, "replayed file")
+	mustGit(t, seed, "rm", "--", path)
+	mustGit(t, seed, "commit", "-m", "remove file before synchronization")
+	commitFile(t, seed, "local.txt", "local trunk changes")
+	mustGit(t, e.Root, "fetch", seed, "main")
+	mustGit(t, e.Root, "merge", "--ff-only", "FETCH_HEAD")
+	before := mustGit(t, e.Root, "rev-parse", "HEAD")
+
+	upstream := filepath.Join(t.TempDir(), "upstream")
+	mustGit(t, e.Root, "clone", remote, upstream)
+	commitFile(t, upstream, "upstream.txt", "incoming trunk changes")
+	mustGit(t, upstream, "push", "origin", "main")
+
+	rows, err := e.Pull()
+	if err == nil || len(rows) != 1 || rows[0].Code != "reserved_worktree_path" {
+		t.Fatalf("pull accepted a replay touching a managed checkout: %+v, %v", rows, err)
+	}
+	if after := mustGit(t, e.Root, "rev-parse", "HEAD"); after != before {
+		t.Fatalf("refused rebase changed canonical HEAD to %s, expected %s", after, before)
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != "my uncommitted changes" {
+		t.Fatalf("refused rebase changed managed worktree: %q, %v", got, err)
+	}
+}
+
+func TestReservedLayoutRejectsManagedIntegrationTree(t *testing.T) {
+	e := fixture(t, 1)
+	active, err := e.Create("protect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(active.Workspace, "local.txt")
+	put(t, sentinel, "precious")
+	incoming, err := e.Create("incoming")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, incoming.Repositories[1].Path, "feature.txt", "independent child change")
+	path := ".wt/protect/local.txt"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(incoming.Workspace, path)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(incoming.Workspace, path), "overwrite attempt")
+	mustGit(t, incoming.Workspace, "add", "-f", "--", path)
+	mustGit(t, incoming.Workspace, "commit", "-m", "commit reserved file")
+	beforeRoot := mustGit(t, e.Root, "rev-parse", "HEAD")
+	beforeChild := mustGit(t, incoming.Repositories[1].Origin, "rev-parse", "HEAD")
+	plan := e.Plan("merge", incoming)
+	if plan.BlockerCode != "reserved_worktree_path" {
+		t.Errorf("merge plan missed reserved path: %+v", plan)
+	}
+	var typed *Error
+	if err := e.Merge(incoming); !errors.As(err, &typed) || typed.Code != "reserved_worktree_path" {
+		t.Errorf("integration did not reject reserved path: %v", err)
+	}
+	if incoming.State != StateReady ||
+		mustGit(t, e.Root, "rev-parse", "HEAD") != beforeRoot ||
+		mustGit(t, incoming.Repositories[1].Origin, "rev-parse", "HEAD") != beforeChild {
+		t.Fatal("blocked integration changed lifecycle or canonical trunks")
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != "precious" {
+		t.Fatalf("blocked integration changed active worktree contents: %q, %v", got, err)
+	}
+}

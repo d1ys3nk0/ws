@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/d1ys3nk0/ws/internal/verify"
 )
 
 func TestVerificationUsesManagedWorktreePolicyAndRegistry(t *testing.T) {
@@ -125,5 +127,29 @@ func TestVerificationChecksExternalRootCustody(t *testing.T) {
 	_, _, _, selected, _, err = e.VerificationContext(m.Workspace, "", "")
 	if err != nil || selected[0].Available {
 		t.Fatalf("wrong branch: %+v %v", selected, err)
+	}
+}
+
+func TestVerificationSkipsManagedWorktreeContainerFromCanonicalRoot(t *testing.T) {
+	e := fixture(t, 0)
+	config := filepath.Join(e.Root, "workspace.yml")
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, config, string(b)+"\nrules:\n  - name: local\n    path: rules.yaml\n")
+	put(t, filepath.Join(e.Root, "rules.yaml"), "version: 1\nname: local\nprefix: LOC\nrules:\n  - code: LOC-001\n    slug: file\n    description: No worktree container\n    scope: root\n    check:\n      type: paths-absent\n      paths: [.wt]\n")
+	mustGit(t, e.Root, "add", "--", "workspace.yml", "rules.yaml")
+	mustGit(t, e.Root, "commit", "-m", "configure verification")
+	if _, err := e.Create("verify-boundary"); err != nil {
+		t.Fatal(err)
+	}
+	_, manifests, _, selected, _, err := e.VerificationContext(e.Root, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := verify.RunCheck(manifests[0].Rules[0].Check, selected[0])
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("canonical verification visited managed state: %+v, %v", findings, err)
 	}
 }

@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -559,8 +560,23 @@ func (e *Engine) Plan(command string, m *Manifest) OperationPlan {
 		}
 	}
 	plan = e.enrichPlan(plan, m)
-	if command == "merge" && e.Keep {
-		plan.DeletesIgnoredContent = false
+	if command == "merge" {
+		if e.Keep {
+			plan.DeletesIgnoredContent = false
+		}
+		if m != nil && len(plan.Blockers) == 0 && m.State != StateDropped {
+			root := &m.Repositories[0]
+			if !root.Merged && root.Owned {
+				err := validateReservedIntegration(root)
+				var typed *Error
+				if errors.As(err, &typed) {
+					plan.BlockerCode = typed.Code
+				}
+				if err != nil {
+					plan.Blockers = append(plan.Blockers, err.Error())
+				}
+			}
+		}
 	}
 	return plan
 }
@@ -584,6 +600,11 @@ func (e *Engine) preflight(m *Manifest) (errOut error) {
 		}
 		if err := clean(r.Path); err != nil {
 			return failure("preflight", r.Repository.Name, err)
+		}
+		if r.Repository.Name == "root" {
+			if err := validateReservedIntegration(r); err != nil {
+				return err
+			}
 		}
 		target, err := head(r.Origin)
 		if err != nil {
@@ -653,6 +674,11 @@ func (e *Engine) freezeMerge(m *Manifest) error {
 			return failure("conflict", r.Repository.Name, fmt.Errorf("repository %s conflict after merge gate: %w", r.Repository.Name, err))
 		}
 		tree = strings.Split(tree, "\n")[0]
+		if r.Repository.Name == "root" {
+			if err := validateReservedWorktreeTree(r.Origin, tree); err != nil {
+				return err
+			}
+		}
 		r.Source, r.TargetBefore, r.MergeTree = source, target, tree
 		existing, err := git(r.Origin, "rev-parse", target+"^{tree}")
 		if err != nil {
@@ -713,6 +739,11 @@ func (e *Engine) applyMerge(m *Manifest, r *RepoState) (errOut error) {
 	}
 	if target != r.TargetBefore {
 		return fmt.Errorf("repository %s: target changed after merge gate", r.Repository.Name)
+	}
+	if r.Repository.Name == "root" {
+		if err := validateReservedWorktreeTree(r.Origin, r.MergeCommit); err != nil {
+			return err
+		}
 	}
 	if err = preserveIgnoredOrigin(r.Origin, r.MergeCommit); err != nil {
 		return err

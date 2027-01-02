@@ -101,6 +101,9 @@ func (e *Engine) pullCheckout(item canonicalRepository) (missing bool, revision 
 		return false, "", err
 	}
 	if r.Name == "root" {
+		if err := e.inspectWorktreeDirectory(); err != nil {
+			return false, "", err
+		}
 		if err := validateCheckoutRoot(item.path, r.Name); err != nil {
 			return false, "", err
 		}
@@ -168,15 +171,25 @@ func (e *Engine) pullRepository(item canonicalRepository, result *PullRepository
 	if current != local {
 		return failure("revision_changed", r.Name, fmt.Errorf("checkout changed during fetch"))
 	}
+	if ffOnly && ancestor(item.path, remote, local) {
+		result.After = local
+		result.Outcome = PullUnchanged
+		return nil
+	}
+	if ffOnly && !ancestor(item.path, local, remote) {
+		return failure("diverged", r.Name, fmt.Errorf("local and remote trunks diverged, fast-forward impossible"))
+	}
+	if r.Name == "root" {
+		if err := validateReservedWorktreeTree(item.path, remote); err != nil {
+			return err
+		}
+		if !ffOnly {
+			if err := validateReservedWorktreeReplay(item.path, local, remote); err != nil {
+				return err
+			}
+		}
+	}
 	if ffOnly {
-		if ancestor(item.path, remote, local) {
-			result.After = local
-			result.Outcome = PullUnchanged
-			return nil
-		}
-		if !ancestor(item.path, local, remote) {
-			return failure("diverged", r.Name, fmt.Errorf("local and remote trunks diverged, fast-forward impossible"))
-		}
 		if _, err := git(item.path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", remote); err != nil {
 			return fmt.Errorf("fast-forward: %w", err)
 		}

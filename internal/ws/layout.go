@@ -31,6 +31,39 @@ func managedWorkspaceMatches(root, id, name, path string) bool {
 	return isChangeWorkspace(root, id, path) || path == managedWorkspacePath(root, name)
 }
 
+func validateReservedWorktreeTree(path, revision string) error {
+	entries, err := gitRaw(path, "ls-tree", "--name-only", "-z", revision, "--")
+	if err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(entries, "\x00") {
+		if strings.EqualFold(entry, worktreeDirectory) {
+			return failure("reserved_worktree_path", "root", fmt.Errorf("revision %s contains tracked paths in reserved managed worktree directory %s/", abbreviateRevision(revision), worktreeDirectory))
+		}
+	}
+	return nil
+}
+
+func validateReservedIntegration(root *RepoState) error {
+	if root.Intent == IntentMerge && root.MergeCommit != "" {
+		if err := validateReservedWorktreeTree(root.Origin, root.MergeCommit); err != nil {
+			return err
+		}
+	}
+	return validateReservedWorktreeTree(root.Path, "HEAD")
+}
+
+func validateReservedWorktreeReplay(path, local, remote string) error {
+	commit, err := git(path, "rev-list", "--full-history", "--max-count=1", remote+".."+local, "--", ":(icase,literal)"+worktreeDirectory)
+	if err != nil {
+		return err
+	}
+	if commit != "" {
+		return failure("reserved_worktree_path", "root", fmt.Errorf("rebasing would replay local commit %s touching reserved managed worktree directory %s/", abbreviateRevision(commit), worktreeDirectory))
+	}
+	return nil
+}
+
 func (e *Engine) inspectWorktreeDirectory() error {
 	path := filepath.Join(e.Root, worktreeDirectory)
 	info, err := os.Lstat(path)
@@ -45,7 +78,7 @@ func (e *Engine) inspectWorktreeDirectory() error {
 		return err
 	}
 	if tracked != "" {
-		return fmt.Errorf("managed worktree container contains tracked Git paths: %s", path)
+		return failure("reserved_worktree_path", "root", fmt.Errorf("managed worktree container contains tracked Git paths: %s", path))
 	}
 	return nil
 }
