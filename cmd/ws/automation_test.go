@@ -288,3 +288,15 @@ func TestFetchPartialJSON(t *testing.T) {
 		t.Fatalf("partial fetch %+v %v", report, err)
 	}
 }
+
+func TestAutomationHelpAndCompletions(t *testing.T) {
+	for command, example := range map[string]string{"create": "ws create 270102143025-improve-auth --root-only", "publish": "ws publish --review", "pull": "ws pull --ff-only", "drop": "ws drop --keep"} {
+		if !strings.Contains(commandHelp(command), example) {
+			t.Errorf("missing example for %s", command)
+		}
+		output, err := runOutput(t, "_complete", "flags:"+command)
+		if err != nil || !strings.Contains(output, strings.Fields(example)[len(strings.Fields(example))-1]) {
+			t.Errorf("%s completions %q %v", command, output, err)
+		}
+	}
+}

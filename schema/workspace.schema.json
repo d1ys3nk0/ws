@@ -90,7 +90,12 @@
           "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
           "not": {"const": "root"}
         },
-        "path": {"type": "string", "minLength": 1},
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative child checkout path. The root .wt directory is reserved for managed worktrees.",
+          "not": {"pattern": "^[.][wW][tT](/|$)"}
+        },
         "url": {"type": "string", "minLength": 1},
         "trunk": {"type": "string", "minLength": 1},
         "depends_on": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
