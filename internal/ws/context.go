@@ -184,7 +184,7 @@ func (e *Engine) resolveManaged(c *CheckoutContext, top string) error {
 // InitializeHarness handles an opt-in startup event. Only an unclaimed linked
 // root may be adopted. Existing selections are never expanded by startup.
 func (e *Engine) InitializeHarness(path string) error {
-	root, err := discover(path)
+	root, err := workspaceRoot(path)
 	if err != nil {
 		return err
 	}
@@ -234,4 +234,36 @@ func (e *Engine) InitializeHarness(path string) error {
 		_, err = e.CreateExisting("", root, "", "")
 		return err
 	})
+}
+
+// A registered child may ship its own workspace.yml. Its containing registry
+// takes precedence only when the checkout and canonical paths both match.
+func workspaceRoot(path string) (string, error) {
+	root, err := discover(path)
+	if err != nil {
+		return "", err
+	}
+	outer, err := discover(filepath.Dir(root))
+	if err != nil || outer == root {
+		return root, nil
+	}
+	canonical, err := originRoot(outer)
+	if err != nil {
+		return root, nil
+	}
+	cfg, err := readConfig(canonical)
+	if err != nil {
+		return root, nil
+	}
+	for _, child := range cfg.Children {
+		if filepath.Join(outer, child.Path) != root {
+			continue
+		}
+		origin, err := originRoot(root)
+		if err != nil || origin != filepath.Join(canonical, child.Path) {
+			return "", fmt.Errorf("checkout at %s conflicts with registered repository %s", root, child.Name)
+		}
+		return outer, nil
+	}
+	return root, nil
 }

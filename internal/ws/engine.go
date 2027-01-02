@@ -99,7 +99,7 @@ type OperationPlan struct {
 }
 
 func Open(path string, out io.Writer) (*Engine, error) {
-	root, e := discover(path)
+	root, e := workspaceRoot(path)
 	if e != nil {
 		return nil, e
 	}

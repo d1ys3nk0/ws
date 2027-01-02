@@ -45,3 +45,23 @@ func TestVerifiedWorkspaceContext(t *testing.T) {
 		t.Fatal("accepted mismatched root branch")
 	}
 }
+
+func TestRegisteredChildWithOwnConfiguration(t *testing.T) {
+	e := fixture(t, 1)
+	child := filepath.Join(e.Root, "repo0")
+	commitFile(t, child, "workspace.yml", "version: 1\nroot:\n  trunk: main\nchildren: []\n")
+	m, err := e.Create("nested-config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{child, m.Repositories[1].Path} {
+		opened, err := Open(dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := opened.Context(dir)
+		if err != nil || c.CanonicalRoot != e.Root || c.Repository != "repo0" || dir != child && c.WorkspaceID != m.WorkspaceID {
+			t.Fatalf("%s: %+v %v", dir, c, err)
+		}
+	}
+}
