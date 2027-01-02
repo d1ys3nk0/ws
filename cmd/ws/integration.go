@@ -287,16 +287,7 @@ func runIntegrationAdapter(harness, explicitPath string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(cwd) == filepath.Clean(engine.Root) {
-		return nil
-	}
-	if _, err := engine.Select(cwd, cwd); err == nil {
-		return nil
-	}
-	return engine.Mutate(func() error {
-		_, err := engine.CreateExisting("", cwd, "", "")
-		return err
-	})
+	return engine.InitializeHarness(cwd)
 }
 
 func integrationTrustGuidance(harness string) string {

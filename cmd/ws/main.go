@@ -188,6 +188,8 @@ func run(args []string) (runErr error) {
 		}
 	case "list":
 		result, err = inspectList(engine, workspace, opts.all, opts.verbose)
+	case "context":
+		result, err = engine.Context(workspace)
 	case "status":
 		result, err = inspectStatus(engine, arg, workspace, opts.verbose)
 	case "check":

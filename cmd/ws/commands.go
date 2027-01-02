@@ -26,6 +26,7 @@ var commands = []commandDefinition{
 	{"create", "[name]", "Create a managed workspace from local trunks or an existing root.", []string{"existing-root", "only", "except", "dry-run", "no-cd"}, 0, 1},
 	{"integrate", "<codex|claude|opencode>", "Install or remove project-local harness integration.", []string{"dry-run", "remove"}, 1, 1},
 	{"switch", "[workspace]", "Enter a managed workspace or the base workspace.", []string{"base", "no-cd"}, 0, 1},
+	{"context", "", "Resolve the current checkout and canonical trunk revisions.", nil, 0, 0},
 	{"status", "[workspace]", "Inspect working trees, divergence, and operation progress.", []string{"verbose"}, 0, 1},
 	{"list", "", "List active managed workspaces and their working state.", []string{"all", "verbose"}, 0, 0},
 	{"refresh", "[workspace]", "Merge local trunks into a managed workspace.", []string{"dry-run"}, 0, 1},

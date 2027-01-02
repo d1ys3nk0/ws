@@ -576,6 +576,15 @@ func pullTreeRow(label string, repository ws.PullRepositoryResult, showTrunk boo
 
 func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 	switch value := result.(type) {
+	case ws.CheckoutContext:
+		fmt.Fprintf(out, "%s %s  %s  %s\nCanonical root: %s\n", value.Context, value.Repository, value.Branch, value.Head, value.CanonicalRoot)
+		if value.WorkspaceID != "" {
+			fmt.Fprintf(out, "Workspace: %s  %s  %s\n", value.WorkspaceID, value.Workspace, value.State)
+		}
+		for _, name := range value.Selected {
+			fmt.Fprintf(out, "  %s  %s\n", name, value.Baselines[name])
+		}
+		return nil
 	case syncResult:
 		pull := pullResult{commandResult: commandResult{Command: "pull", Workspace: value.Workspace, Complete: value.PushState != "skipped"}, Repositories: value.Pull}
 		if err := renderPullTree(out, pull, style); err != nil {

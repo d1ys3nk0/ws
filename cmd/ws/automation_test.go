@@ -106,3 +106,32 @@ func TestFastForwardOnly(t *testing.T) {
 	extendedGit(t, root, "checkout", "-b", "unexpected")
 	pull(false)
 }
+
+func TestContextSnapshotIsReadOnly(t *testing.T) {
+	root := cliCleanWorkspace(t)
+	report, err := runJSON[struct {
+		Context, Repository, Head string
+		Baselines                 map[string]string
+	}](t, "context", "--workspace", root, "--json", "--color=always")
+	if err != nil || report.Context != "canonical" || report.Repository != "root" || report.Baselines["root"] != extendedGit(t, root, "rev-parse", "HEAD") {
+		t.Fatalf("context %+v %v", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "ws")); !os.IsNotExist(err) {
+		t.Fatal("inspection initialized state")
+	}
+}
+
+func TestHarnessIgnoresCanonicalChildAndManagedSubdirectories(t *testing.T) {
+	root, m := cliManagedWorkspaceWithChild(t)
+	for _, path := range []string{filepath.Join(root, "repos/api"), filepath.Join(m.Workspace, "repos/api")} {
+		nested := filepath.Join(path, "nested")
+		if err := os.MkdirAll(nested, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, harness := range []string{"claude", "opencode"} {
+			if err := runIntegrationAdapter(harness, nested); err != nil {
+				t.Fatalf("%s at %s: %v", harness, nested, err)
+			}
+		}
+	}
+}
