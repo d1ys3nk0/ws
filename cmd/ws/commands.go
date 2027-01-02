@@ -17,13 +17,13 @@ type commandDefinition struct {
 var commands = []commandDefinition{
 	{"verify", "", "Verify configured workspace rules.", []string{"only", "except", "select", "ignore"}, 0, 0},
 	{"rules", "[code|trust name|revoke name]", "Inspect and authorize configured rules.", nil, 0, 2},
-	{"add", "[workspace]", "Expand a managed workspace with selected repositories.", []string{"only", "dry-run"}, 0, 1},
+	{"add", "[workspace]", "Expand a managed workspace with selected repositories.", []string{"only", "expect", "dry-run"}, 0, 1},
 	{"diff", "[workspace]", "Inspect a combined managed workspace diff.", []string{"only", "stat", "committed", "patch"}, 0, 1},
 	{"publish", "[workspace]", "Publish workspace branches, children before root.", []string{"dry-run"}, 0, 1},
 	{"export", "[workspace]", "Export a portable managed workspace snapshot.", nil, 0, 1},
 	{"restore", "<snapshot-file>", "Restore exact snapshot revisions without hooks.", []string{"name", "fetch", "dry-run"}, 1, 1},
 	{"cleanup", "[workspace]", "Remove retained integrated worktrees and finalize.", []string{"dry-run", "no-cd"}, 0, 1},
-	{"create", "[name]", "Create a managed workspace from local trunks or an existing root.", []string{"existing-root", "only", "except", "dry-run", "no-cd"}, 0, 1},
+	{"create", "[name]", "Create a managed workspace from local trunks or an existing root.", []string{"root-only", "expect", "existing-root", "only", "except", "dry-run", "no-cd"}, 0, 1},
 	{"integrate", "<codex|claude|opencode>", "Install or remove project-local harness integration.", []string{"dry-run", "remove"}, 1, 1},
 	{"switch", "[workspace]", "Enter a managed workspace or the base workspace.", []string{"base", "no-cd"}, 0, 1},
 	{"context", "", "Resolve the current checkout and canonical trunk revisions.", nil, 0, 0},
@@ -49,8 +49,10 @@ var commands = []commandDefinition{
 	{"_complete", "[kind]", "", nil, 0, 1},
 }
 var optionDescriptions = map[string]string{
-	"ff-only": "Allow only fast-forwards and unchanged local-ahead trunks",
-	"select":  "CODES  Select rule codes or prefixes", "ignore": "CODES  Ignore rule codes or prefixes",
+	"root-only": "Create just the root worktree under .wt or adopt an external root",
+	"expect":    "FILE  Require selected local trunks to match ws context --json",
+	"ff-only":   "Allow only fast-forwards and unchanged local-ahead trunks",
+	"select":    "CODES  Select rule codes or prefixes", "ignore": "CODES  Ignore rule codes or prefixes",
 	"name": "NAME  Git branch name for the restored workspace", "fetch": "Fetch missing snapshot objects from trusted origins", "stat": "Show tracked diff statistics (default)", "committed": "Compare baseline to HEAD", "patch": "Include tracked patches", "keep": "Retain integrated worktrees for later cleanup", "adopt-config": "Adopt inspected execution configuration without running hooks",
 	"workspace": "PATH  Effective workspace context (default: current directory)", "existing-root": "PATH  Adopt a harness-created linked root worktree", "remove": "Remove the exact Workspace Steward-managed integration", "json": "Emit structured JSON", "color": "MODE  auto, always, or never", "help": "Show command help",
 	"dry-run": "Preview ordered effects and local blockers without mutation", "only": "NAMES  Select exact comma-separated children", "except": "NAMES  Exclude comma-separated children", "message": "SUBJECT  Squash commit subject", "ignore-hook-failures": "Continue after clean lifecycle hook command failures", "skip-hooks": "PHASES  Skip merge-before and/or merge-after", "skip-hook-git-hooks": "Disable Git hooks only inside merge lifecycle hooks", "force": "Back up and discard working content", "f": "Alias for --force", "no-cd": "Do not change the invoking shell directory", "verbose": "Show paths, checkpoints, and recovery detail", "all": "Include completed managed workspaces", "config-only": "Validate configuration without inspecting child checkouts", "base": "Select the canonical workspace", "retry-hook": "KEY  Exact repository/phase/id of an interrupted hook", "acknowledge-effects": "Confirm external hook effects have been inspected", "trunk": "BRANCH  Existing local trunk (default: current branch)",
@@ -113,6 +115,9 @@ func commandHelp(command string) string {
 }
 
 type options struct {
+	rootOnly bool
+	expect   string
+
 	ffOnly                                                                                                                                                               bool
 	workspace, existingRoot, only, except, selectRules, ignoreRules, ruleActionName, message, skipHooks, retryHook, trunk, name, adapterPath, destination                string
 	color                                                                                                                                                                colorMode
@@ -123,10 +128,10 @@ func parseArguments(args []string) (options, string, string, error) {
 	o := options{color: colorAuto}
 	fs := flag.NewFlagSet("ws", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	for name, p := range map[string]*string{"select": &o.selectRules, "ignore": &o.ignoreRules, "name": &o.name, "workspace": &o.workspace, "existing-root": &o.existingRoot, "only": &o.only, "except": &o.except, "message": &o.message, "skip-hooks": &o.skipHooks, "retry-hook": &o.retryHook, "trunk": &o.trunk} {
+	for name, p := range map[string]*string{"expect": &o.expect, "select": &o.selectRules, "ignore": &o.ignoreRules, "name": &o.name, "workspace": &o.workspace, "existing-root": &o.existingRoot, "only": &o.only, "except": &o.except, "message": &o.message, "skip-hooks": &o.skipHooks, "retry-hook": &o.retryHook, "trunk": &o.trunk} {
 		fs.StringVar(p, name, "", optionDescriptions[name])
 	}
-	for name, p := range map[string]*bool{"ff-only": &o.ffOnly, "stat": &o.stat, "committed": &o.committed, "patch": &o.patch, "keep": &o.keep, "adopt-config": &o.adoptConfig, "fetch": &o.fetch, "json": &o.json, "dry-run": &o.dry, "force": &o.force, "f": &o.force, "remove": &o.remove, "skip-hook-git-hooks": &o.skipHookGit, "ignore-hook-failures": &o.ignoreHookFailures, "no-cd": &o.noCD, "verbose": &o.verbose, "all": &o.all, "config-only": &o.configOnly, "base": &o.base, "acknowledge-effects": &o.acknowledge, "help": &o.help} {
+	for name, p := range map[string]*bool{"root-only": &o.rootOnly, "ff-only": &o.ffOnly, "stat": &o.stat, "committed": &o.committed, "patch": &o.patch, "keep": &o.keep, "adopt-config": &o.adoptConfig, "fetch": &o.fetch, "json": &o.json, "dry-run": &o.dry, "force": &o.force, "f": &o.force, "remove": &o.remove, "skip-hook-git-hooks": &o.skipHookGit, "ignore-hook-failures": &o.ignoreHookFailures, "no-cd": &o.noCD, "verbose": &o.verbose, "all": &o.all, "config-only": &o.configOnly, "base": &o.base, "acknowledge-effects": &o.acknowledge, "help": &o.help} {
 		fs.BoolVar(p, name, false, optionDescriptions[name])
 	}
 	fs.Var(&o.color, "color", optionDescriptions["color"])
@@ -201,7 +206,7 @@ func parseArguments(args []string) (options, string, string, error) {
 		return o, command, "", fmt.Errorf("--only and --except are mutually exclusive")
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if (f.Name == "only" || f.Name == "except" || f.Name == "select" || f.Name == "ignore" || f.Name == "skip-hooks") && f.Value.String() == "" {
+		if (f.Name == "expect" || f.Name == "only" || f.Name == "except" || f.Name == "select" || f.Name == "ignore" || f.Name == "skip-hooks") && f.Value.String() == "" {
 			validation = fmt.Errorf("--%s requires a nonblank value", f.Name)
 		}
 	})

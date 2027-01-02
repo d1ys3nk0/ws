@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -127,6 +128,21 @@ func run(args []string) (runErr error) {
 	}
 	engine.DryRun = dry
 	engine.Keep = opts.keep
+	engine.RootOnly = opts.rootOnly
+	if opts.expect != "" {
+		data, err := os.ReadFile(opts.expect)
+		if err != nil {
+			return err
+		}
+		var snapshot ws.CheckoutContext
+		if err := json.Unmarshal(data, &snapshot); err != nil {
+			return fmt.Errorf("read context snapshot: %w", err)
+		}
+		if snapshot.CanonicalRoot != engine.Root || snapshot.Baselines == nil {
+			return &ws.Error{Code: "baseline_conflict", Err: fmt.Errorf("expected a context snapshot for %s", engine.Root)}
+		}
+		engine.Expected = snapshot.Baselines
+	}
 	engine.Style = func(semantic ws.LogSemantic, text string) string {
 		color := semanticNone
 		switch semantic {
@@ -256,15 +272,14 @@ func run(args []string) (runErr error) {
 				return fmt.Errorf("merge already started with message %q; retries must reuse it", m.MergeMessage)
 			}
 		}
-		if command == "create" && arg == "" && opts.existingRoot == "" {
-			return fmt.Errorf("create requires a workspace name unless --existing-root is supplied")
-		}
 		if dry {
 			if command == "create" {
+				var plan ws.OperationPlan
 				if opts.existingRoot != "" {
-					return fmt.Errorf("--dry-run with --existing-root is not supported")
+					plan, err = engine.CreateExistingPlan(arg, opts.existingRoot, only, except)
+				} else {
+					plan, err = engine.CreatePlanSelected(arg, only, except)
 				}
-				plan, err := engine.CreatePlanSelected(arg, only, except)
 				if err != nil {
 					return err
 				}

@@ -66,9 +66,10 @@ type treeResult struct {
 }
 
 type createRepositoryResult struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Base string `json:"base"`
+	Branch string `json:"branch"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Base   string `json:"base"`
 }
 
 type createResult struct {
@@ -188,6 +189,7 @@ type versionResult struct {
 }
 
 type dryRunResult struct {
+	BlockerCode           string        `json:"blocker_code,omitempty"`
 	IgnoreHookFailures    bool          `json:"ignore_hook_failures,omitempty"`
 	Steps                 []ws.PlanStep `json:"steps"`
 	Blockers              []string      `json:"blockers"`
@@ -212,7 +214,7 @@ type errorResult struct {
 func newCreateResult(m *ws.Manifest) createResult {
 	repositories := make([]createRepositoryResult, 0, len(m.Repositories))
 	for _, repository := range m.Repositories {
-		repositories = append(repositories, createRepositoryResult{Name: repository.Repository.Name, Path: repository.Path, Base: repository.Base})
+		repositories = append(repositories, createRepositoryResult{Branch: m.Name, Name: repository.Repository.Name, Path: repository.Path, Base: repository.Base})
 	}
 	return createResult{WorkspaceID: m.WorkspaceID, Name: m.Name, RootCustody: m.RootCustody, Workspace: m.Workspace, State: m.State, Repositories: repositories}
 }
@@ -365,7 +367,11 @@ func newDropResult(m *ws.Manifest) dropResult {
 }
 
 func newDryRunResult(plan ws.OperationPlan) dryRunResult {
-	return dryRunResult{Steps: plan.Steps, Blockers: plan.Blockers, Unverified: plan.Unverified, Command: plan.Command, DryRun: plan.DryRun, Force: plan.Force, IgnoreHookFailures: plan.IgnoreHookFailures, DeletesIgnoredContent: plan.DeletesIgnoredContent, SkippedHookPhases: append([]string{}, plan.SkippedHookPhases...), SkipHookGitHooks: plan.SkipHookGitHooks, WorkspaceID: plan.WorkspaceID, Workspace: plan.Workspace, Resources: append([]string{}, plan.Resources...)}
+	code := plan.BlockerCode
+	if code == "" && len(plan.Blockers) > 0 {
+		code = "preflight"
+	}
+	return dryRunResult{BlockerCode: code, Steps: plan.Steps, Blockers: plan.Blockers, Unverified: plan.Unverified, Command: plan.Command, DryRun: plan.DryRun, Force: plan.Force, IgnoreHookFailures: plan.IgnoreHookFailures, DeletesIgnoredContent: plan.DeletesIgnoredContent, SkippedHookPhases: append([]string{}, plan.SkippedHookPhases...), SkipHookGitHooks: plan.SkipHookGitHooks, WorkspaceID: plan.WorkspaceID, Workspace: plan.Workspace, Resources: append([]string{}, plan.Resources...)}
 }
 
 func renderJSON(out io.Writer, result any) error {

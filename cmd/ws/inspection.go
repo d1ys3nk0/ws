@@ -360,6 +360,10 @@ func operationFailure(command string, m *ws.Manifest, err error) error {
 		selector := workspaceIdentity(m)
 		result.NextAction = "Inspect and repair the reported failure, then rerun: ws --workspace " + shellQuote(m.Origin) + " " + command + " " + shellQuote(selector)
 		if command == "create" {
+			result.NextAction = "Inspect and repair the reported failure, then rerun: ws --workspace " + shellQuote(m.Origin) + " create " + shellQuote(m.Name)
+			if m.RootCustody == "external" {
+				result.NextAction += " --existing-root " + shellQuote(m.Workspace)
+			}
 			selected := []string{}
 			for _, r := range m.Repositories {
 				if r.Repository.Name != "root" {

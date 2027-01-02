@@ -1,9 +1,14 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/d1ys3nk0/ws/internal/ws"
 )
 
 func TestSyncPullBarrier(t *testing.T) {
@@ -133,5 +138,63 @@ func TestHarnessIgnoresCanonicalChildAndManagedSubdirectories(t *testing.T) {
 				t.Fatalf("%s at %s: %v", harness, nested, err)
 			}
 		}
+	}
+}
+
+func TestRootOnlySnapshotAndExpansion(t *testing.T) {
+	root, _ := cliManagedWorkspaceWithChild(t)
+	snapshot := filepath.Join(t.TempDir(), "context.json")
+	save := func() {
+		out, _, err := runCapturedOutput(t, "context", "--workspace", root, "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(snapshot, []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	create := func() (createResult, error) {
+		return runJSON[createResult](t, "create", "--root-only", "--workspace", root, "--json", "--expect", snapshot)
+	}
+	cloneCommit(t, root)
+	var conflict *ws.Error
+	if _, err := create(); !errors.As(err, &conflict) || conflict.Code != "baseline_conflict" {
+		t.Fatalf("expected baseline conflict: %v", err)
+	}
+	save()
+	m, err := create()
+	if err != nil || len(m.Repositories) != 1 || m.Workspace != filepath.Join(root, ".wt", m.Name) {
+		t.Fatalf("create %+v %v", m, err)
+	}
+	child := filepath.Join(root, "repos/api")
+	cloneCommit(t, child)
+	plan, err := runJSON[dryRunResult](t, "add", "--only", "api", "--workspace", m.Workspace, "--expect", snapshot, "--json", "--dry-run")
+	if err == nil || len(plan.Blockers) == 0 || plan.BlockerCode != "baseline_conflict" {
+		t.Fatal("missed changed child baseline")
+	}
+	save()
+	added, err := runJSON[createResult](t, "add", "--only", "api", "--workspace", m.Workspace, "--expect", snapshot, "--json")
+	if err != nil || len(added.Repositories) != 2 || added.Repositories[1].Base != extendedGit(t, child, "rev-parse", "HEAD") {
+		t.Fatalf("add %+v %v", added, err)
+	}
+}
+
+func TestCanonicalMutationExcludesSyncAndIntegration(t *testing.T) {
+	root, m := cliManagedWorkspaceWithChild(t)
+	e, err := ws.Open(root, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Mutate(func() error {
+		for _, command := range []string{"sync", "merge"} {
+			_, _, err := runCapturedOutput(t, command, "--json", "--workspace", m.Workspace)
+			if err == nil || !strings.Contains(err.Error(), "mutation already in progress") {
+				t.Fatalf("%s escaped lock: %v", command, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
