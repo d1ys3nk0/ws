@@ -111,6 +111,9 @@ func (e *Engine) pullCheckout(item canonicalRepository) (missing bool, revision 
 			return false, "", fmt.Errorf("resolve origin: %w", err)
 		}
 	} else {
+		if err := safePath(e.Root, r.Path); err != nil {
+			return false, "", failure("ownership", r.Name, err)
+		}
 		if _, err := os.Lstat(item.path); os.IsNotExist(err) {
 			return true, "", nil
 		} else if err != nil {

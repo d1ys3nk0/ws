@@ -2,6 +2,7 @@ package ws
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -26,6 +27,9 @@ type PushRepositoryResult struct {
 func pushTarget(repository canonicalRepository) (revision, destination string, err error) {
 	r := repository.repository
 	path := repository.path
+	if actual, err := filepath.EvalSymlinks(path); err != nil || actual != path {
+		return "", "", failure("ownership", r.Name, fmt.Errorf("repository %s: missing or aliased canonical checkout %s", r.Name, path))
+	}
 	if err := validateCheckoutRoot(path, r.Name); err != nil {
 		return "", "", err
 	}

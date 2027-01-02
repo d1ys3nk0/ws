@@ -160,6 +160,9 @@ func bootstrap(root string, config Config, progressReport ProgressFunc, rootClon
 }
 
 func bootstrapRepository(root string, r Repository, path string) (string, error) {
+	if err := safePath(root, r.Path); err != nil {
+		return "", err
+	}
 	if _, err := os.Lstat(path); err == nil {
 		return "validated", validateOriginFrom(path, r, root)
 	} else if !os.IsNotExist(err) {

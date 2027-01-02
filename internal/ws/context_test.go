@@ -65,3 +65,24 @@ func TestRegisteredChildWithOwnConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncRechecksChildPathAfterDiscovery(t *testing.T) {
+	e := fixture(t, 1)
+	child := filepath.Join(e.Root, "repo0")
+	moved := filepath.Join(filepath.Dir(e.Root), "moved")
+	if err := os.Rename(child, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, child); err != nil {
+		t.Fatal(err)
+	}
+	remote := e.Config.Children[0].URL
+	before := mustGit(t, moved, "rev-parse", "HEAD")
+	advancePullRemote(t, remote, "remote")
+	if _, err := e.PullFastForward(); err == nil || mustGit(t, moved, "rev-parse", "HEAD") != before {
+		t.Fatal("pulled through a replacement symlink")
+	}
+	if _, err := e.Push(); err == nil {
+		t.Fatal("pushed through a replacement symlink")
+	}
+}
