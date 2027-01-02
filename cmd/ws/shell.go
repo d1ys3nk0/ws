@@ -78,7 +78,11 @@ func printShell(shell string) error {
         ws_kind="flags:$ws_command"
     elif [[ -z "$ws_command" ]]; then ws_kind=commands
     fi
-    if [[ "$ws_command" == restore && "$ws_kind" == changes ]]; then COMPREPLY=( $(compgen -f -- "$ws_word") ); return; fi
+    if [[ "$ws_previous" == --expect || ( "$ws_command" == restore && "$ws_kind" == changes ) ]]; then
+        COMPREPLY=()
+        while IFS= read -r ws_item; do COMPREPLY+=("$ws_item"); done < <(compgen -f -- "$ws_word")
+        return
+    fi
     COMPREPLY=()
     while IFS= read -r ws_item; do
         [[ "$ws_item" == "$ws_word"* ]] && COMPREPLY+=("$ws_prefix$ws_item")
@@ -108,7 +112,7 @@ complete -F _ws_complete ws
     elif [[ "$ws_word" == -* ]]; then ws_kind="flags:$ws_command"
     elif [[ -z "$ws_command" ]]; then ws_kind=commands
     fi
-    if [[ "$ws_command" == restore && "$ws_kind" == changes ]]; then _files; return; fi
+    if [[ "$ws_previous" == --expect || ( "$ws_command" == restore && "$ws_kind" == changes ) ]]; then _files; return; fi
     ws_values=("${(@f)$(command ws "${ws_context[@]}" _complete "$ws_kind" 2>/dev/null)}")
     [[ -n "$ws_prefix" ]] && compset -P "$ws_prefix"
     compadd -- "${ws_values[@]}"

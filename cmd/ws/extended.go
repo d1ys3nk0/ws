@@ -89,7 +89,7 @@ func runExtended(e *ws.Engine, command, arg, workspace, cwd string, o options, o
 	}
 	err = e.Mutate(func() error {
 		if command != "restore" {
-			m, err = e.Select(arg, workspace)
+			m, err = e.Select(workspaceIdentity(m), workspace)
 			if err != nil {
 				return err
 			}

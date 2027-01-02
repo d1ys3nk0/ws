@@ -261,6 +261,7 @@ func run(args []string) (runErr error) {
 				return err
 			}
 			progress.setWorkspace(m.Workspace)
+			selector = workspaceIdentity(m)
 		}
 		if command == "merge" {
 			if message != "" {
@@ -311,6 +312,10 @@ func run(args []string) (runErr error) {
 				return incompleteResultError{command: command}
 			}
 			return nil
+		}
+		var fetched fetchResult
+		if command == "fetch" && jsonOutput {
+			engine.Progress = fetched.record
 		}
 		var pulled []ws.PullRepositoryResult
 		var pushed []ws.PushRepositoryResult
@@ -380,6 +385,20 @@ func run(args []string) (runErr error) {
 					}
 				}
 			}
+		}
+		if command == "fetch" && jsonOutput && len(fetched.Repositories) > 0 {
+			fetched.commandResult = commandResult{Command: command, Complete: err == nil, Workspace: engine.Root}
+			if err != nil {
+				fetched.Code = "fetch_failed"
+				fetched.Error = err.Error()
+			}
+			if outErr := output(fetched); outErr != nil {
+				return outErr
+			}
+			if err != nil {
+				return incompleteResultError{command: command}
+			}
+			return nil
 		}
 		if command == "sync" && len(pulled) > 0 {
 			report := syncResult{commandResult: commandResult{Command: command, Complete: err == nil, Workspace: engine.Root}, Pull: pulled, Push: pushed, PushState: "complete"}

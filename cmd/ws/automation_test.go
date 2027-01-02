@@ -273,3 +273,18 @@ func TestExternalRootPreviewDescribesAdoption(t *testing.T) {
 	}
 	t.Fatalf("no pending adoption: %+v", plan)
 }
+
+func TestFetchPartialJSON(t *testing.T) {
+	root, _ := cliManagedWorkspaceWithChild(t)
+	if err := os.Rename(filepath.Join(root, "repos/api"), filepath.Join(root, "repos/unavailable")); err != nil {
+		t.Fatal(err)
+	}
+	report, err := runJSON[struct {
+		Complete     bool
+		Code         string
+		Repositories []struct{ Name, Outcome string }
+	}](t, "fetch", "--json", "--workspace", root)
+	if err == nil || report.Complete || report.Code != "fetch_failed" || len(report.Repositories) != 2 || report.Repositories[0].Outcome != "complete" || report.Repositories[1].Outcome != "failed" {
+		t.Fatalf("partial fetch %+v %v", report, err)
+	}
+}

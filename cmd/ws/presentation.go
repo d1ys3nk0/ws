@@ -929,3 +929,39 @@ func writeErrorStyled(out io.Writer, jsonOutput bool, err error, style humanStyl
 		fmt.Fprintln(out, detail.NextAction)
 	}
 }
+
+type fetchRepository struct {
+	Name     string `json:"name"`
+	Outcome  string `json:"outcome"`
+	Ref      string `json:"ref,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
+type fetchResult struct {
+	commandResult
+	Code         string            `json:"code,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Repositories []fetchRepository `json:"repositories"`
+}
+
+// Fetch stops at its first error. Keep later repositories visible as pending.
+func (f *fetchResult) record(update ws.ProgressUpdate) {
+	for _, name := range update.Repositories {
+		f.Repositories = append(f.Repositories, fetchRepository{Name: name, Outcome: "pending"})
+	}
+	if update.Repository == "" || update.State == "running" {
+		return
+	}
+	for i := range f.Repositories {
+		row := &f.Repositories[i]
+		if row.Name != update.Repository {
+			continue
+		}
+		if revision, ok := update.Result.(ws.ProgressRevision); ok {
+			row.Outcome, row.Ref, row.Revision = "complete", revision.Ref, revision.Revision
+		} else {
+			row.Outcome = "failed"
+		}
+		return
+	}
+}
