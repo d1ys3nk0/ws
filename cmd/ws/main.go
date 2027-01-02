@@ -234,7 +234,7 @@ func run(args []string) (runErr error) {
 		if err == nil {
 			result = report
 		}
-	case "bootstrap", "fetch", "pull", "push", "create", "refresh", "merge", "drop":
+	case "sync", "bootstrap", "fetch", "pull", "push", "create", "refresh", "merge", "drop":
 		var m *ws.Manifest
 		selector := arg
 		if command == "refresh" || command == "merge" || command == "drop" {
@@ -274,7 +274,19 @@ func run(args []string) (runErr error) {
 				}
 				return nil
 			}
-			plan := engine.Plan(command, m)
+			var plan ws.OperationPlan
+			if command == "sync" {
+				plan = engine.SyncPlan()
+			} else {
+				plan = engine.Plan(command, m)
+				if opts.ffOnly {
+					for i, step := range plan.Steps {
+						if step.Phase == "pull" && step.Checkpoint == "pending" {
+							plan.Steps[i].Effect = strings.Replace(step.Effect, "rebase", "fast-forward only on", 1)
+						}
+					}
+				}
+			}
 			if err := output(newDryRunResult(plan)); err != nil {
 				return err
 			}
@@ -297,8 +309,24 @@ func run(args []string) (runErr error) {
 				return engine.Bootstrap()
 			case "fetch":
 				return engine.Fetch()
-			case "pull":
+			case "sync":
 				pulled, err = engine.Pull()
+				if err != nil {
+					return err
+				}
+				// Pull can update workspace.yml. Resolve the push exactly as a new invocation would.
+				next, openErr := ws.Open(engine.Root, nil)
+				if openErr != nil {
+					return openErr
+				}
+				pushed, err = next.Push()
+				return err
+			case "pull":
+				if opts.ffOnly {
+					pulled, err = engine.PullFastForward()
+				} else {
+					pulled, err = engine.Pull()
+				}
 				return err
 			case "push":
 				if !jsonOutput {
@@ -336,6 +364,33 @@ func run(args []string) (runErr error) {
 				}
 			}
 		}
+		if command == "sync" && len(pulled) > 0 {
+			report := syncResult{commandResult: commandResult{Command: command, Complete: err == nil, Workspace: engine.Root}, Pull: pulled, Push: pushed, PushState: "complete"}
+			if err != nil {
+				report.Error = err.Error()
+				report.Code = "push_failed"
+				report.PushState = "failed"
+				for _, row := range pulled {
+					if row.Outcome == ws.PullFailed {
+						report.PushState = "skipped"
+						report.Code = "pull_failed"
+						break
+					}
+				}
+				var pub *ws.PublicationError
+				if errors.As(err, &pub) {
+					report.Blocked = pub.Blocked
+					report.Pending = pub.Pending
+				}
+			}
+			if outErr := output(report); outErr != nil {
+				return outErr
+			}
+			if err != nil {
+				return incompleteResultError{command: command}
+			}
+			return nil
+		}
 		if command == "pull" && len(pulled) > 0 {
 			report := pullResult{
 				commandResult: commandResult{Command: command, Complete: err == nil, Workspace: engine.Root},
@@ -365,6 +420,11 @@ func run(args []string) (runErr error) {
 			return renderPushTree(os.Stdout, engine.Root, pushed, true, stdoutStyle)
 		}
 		switch command {
+		case "push":
+			result = struct {
+				commandResult
+				Repositories []ws.PushRepositoryResult `json:"repositories"`
+			}{commandResult{Command: command, Complete: true, Workspace: engine.Root}, pushed}
 		case "create":
 			if m != nil {
 				result = newCreateResult(m)

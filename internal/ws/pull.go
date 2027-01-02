@@ -24,6 +24,7 @@ type PullRepositoryResult struct {
 	Outcome PullOutcome `json:"outcome"`
 	Before  string      `json:"before,omitempty"`
 	After   string      `json:"after,omitempty"`
+	Code    string      `json:"code,omitempty"`
 	Error   string      `json:"error,omitempty"`
 }
 
@@ -60,6 +61,12 @@ func (e *Engine) baselineUsers(repository Repository, path, local, remote string
 // Pull clones missing children and updates existing canonical trunks.
 // It reports every repository and returns the combined failures.
 func (e *Engine) Pull() ([]PullRepositoryResult, error) {
+	return e.pull(false)
+}
+
+func (e *Engine) PullFastForward() ([]PullRepositoryResult, error) { return e.pull(true) }
+
+func (e *Engine) pull(ffOnly bool) ([]PullRepositoryResult, error) {
 	repositories, err := e.orderedCanonicalTrunks()
 	if err != nil {
 		return nil, err
@@ -71,8 +78,13 @@ func (e *Engine) Pull() ([]PullRepositoryResult, error) {
 	for _, item := range repositories {
 		result := PullRepositoryResult{Name: item.repository.Name, Path: item.path, Trunk: item.repository.Trunk}
 		progress.start(result.Name)
-		if err := e.pullRepository(item, &result); err != nil {
+		if err := e.pullRepository(item, &result, ffOnly); err != nil {
 			err = fmt.Errorf("repository %s pull %w", result.Name, err)
+			result.Code = "pull_failed"
+			var typed *Error
+			if errors.As(err, &typed) {
+				result.Code = typed.Code
+			}
 			result.Outcome, result.Error = PullFailed, err.Error()
 			failures = append(failures, err)
 		}
@@ -109,7 +121,7 @@ func (e *Engine) pullCheckout(item canonicalRepository) (missing bool, revision 
 	return false, revision, err
 }
 
-func (e *Engine) pullRepository(item canonicalRepository, result *PullRepositoryResult) error {
+func (e *Engine) pullRepository(item canonicalRepository, result *PullRepositoryResult, ffOnly bool) error {
 	r := item.repository
 	missing, local, err := e.pullCheckout(item)
 	if err != nil {
@@ -149,15 +161,36 @@ func (e *Engine) pullRepository(item canonicalRepository, result *PullRepository
 	if err != nil {
 		return fmt.Errorf("resolve fetched remote trunk %s: %w", r.Trunk, err)
 	}
-	users, err := e.baselineUsers(r, item.path, local, remote)
+	_, current, err := e.pullCheckout(item)
 	if err != nil {
-		return fmt.Errorf("inspect active workspace baselines: %w", err)
+		return fmt.Errorf("revalidate checkout: %w", err)
 	}
-	if len(users) > 0 {
-		return fmt.Errorf("would rewrite commits recorded as baselines by active managed workspaces: %s; refresh, merge, or drop those workspaces before retrying", strings.Join(users, ", "))
+	if current != local {
+		return failure("revision_changed", r.Name, fmt.Errorf("checkout changed during fetch"))
 	}
-	if _, err := git(item.path, "rebase", remoteRef); err != nil {
-		return fmt.Errorf("rebase interrupted: %w; resolve the conflicts and run git rebase --continue, or run git rebase --abort, in %s before retrying", err, item.path)
+	if ffOnly {
+		if ancestor(item.path, remote, local) {
+			result.After = local
+			result.Outcome = PullUnchanged
+			return nil
+		}
+		if !ancestor(item.path, local, remote) {
+			return failure("diverged", r.Name, fmt.Errorf("local and remote trunks diverged, fast-forward impossible"))
+		}
+		if _, err := git(item.path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", remote); err != nil {
+			return fmt.Errorf("fast-forward: %w", err)
+		}
+	} else {
+		users, err := e.baselineUsers(r, item.path, local, remote)
+		if err != nil {
+			return fmt.Errorf("inspect active workspace baselines: %w", err)
+		}
+		if len(users) > 0 {
+			return fmt.Errorf("would rewrite commits recorded as baselines by active managed workspaces: %s; refresh, merge, or drop those workspaces before retrying", strings.Join(users, ", "))
+		}
+		if _, err := git(item.path, "rebase", remote); err != nil {
+			return fmt.Errorf("rebase interrupted: %w; resolve the conflicts and run git rebase --continue, or run git rebase --abort, in %s before retrying", err, item.path)
+		}
 	}
 	result.After, err = head(item.path)
 	if err != nil {
@@ -200,4 +233,27 @@ func (e *Engine) planPull(plan *OperationPlan) {
 		}
 		plan.Steps = append(plan.Steps, step)
 	}
+}
+
+// SyncPlan describes the conditional push without requiring planned clones to exist.
+func (e *Engine) SyncPlan() OperationPlan {
+	plan := e.Plan("pull", nil)
+	plan.Command = "sync"
+	plan.Unverified = append(plan.Unverified, "push depends on a successful pull and the resulting workspace configuration")
+	repos, err := e.orderedCanonicalTrunks()
+	if err != nil {
+		return plan
+	}
+	for i, item := range repos {
+		r := item.repository
+		step := PlanStep{Phase: "push", Repository: r.Name, Target: item.path, Effect: "after successful pull, publish local trunk " + r.Trunk, Checkpoint: "pending"}
+		if i < len(plan.Steps) && plan.Steps[i].Phase != "clone" && plan.Steps[i].Checkpoint != "blocked" {
+			if _, _, err := pushTarget(item); err != nil {
+				step.Checkpoint = "blocked"
+				plan.Blockers = append(plan.Blockers, fmt.Sprintf("repository %s push: %s", r.Name, err))
+			}
+		}
+		plan.Steps = append(plan.Steps, step)
+	}
+	return plan
 }

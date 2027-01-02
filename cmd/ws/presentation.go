@@ -25,6 +25,17 @@ type commandResult struct {
 	Workspace string `json:"workspace"`
 }
 
+type syncResult struct {
+	commandResult
+	Pull      []ws.PullRepositoryResult `json:"pull"`
+	Push      []ws.PushRepositoryResult `json:"push"`
+	PushState string                    `json:"push_state"`
+	Code      string                    `json:"code,omitempty"`
+	Error     string                    `json:"error,omitempty"`
+	Blocked   string                    `json:"blocked,omitempty"`
+	Pending   []string                  `json:"pending,omitempty"`
+}
+
 type pullResult struct {
 	commandResult
 	Repositories []ws.PullRepositoryResult `json:"repositories"`
@@ -565,6 +576,19 @@ func pullTreeRow(label string, repository ws.PullRepositoryResult, showTrunk boo
 
 func renderHumanStyled(out io.Writer, result any, style humanStyle) error {
 	switch value := result.(type) {
+	case syncResult:
+		pull := pullResult{commandResult: commandResult{Command: "pull", Workspace: value.Workspace, Complete: value.PushState != "skipped"}, Repositories: value.Pull}
+		if err := renderPullTree(out, pull, style); err != nil {
+			return err
+		}
+		if value.PushState == "skipped" {
+			_, err := fmt.Fprintln(out, "Push skipped because pull failed.")
+			return err
+		}
+		if value.Error != "" {
+			fmt.Fprintln(out, value.Error)
+		}
+		return renderPushTree(out, value.Workspace, value.Push, value.Complete, style)
 	case pullResult:
 		return renderPullTree(out, value, style)
 	case publicationResult:

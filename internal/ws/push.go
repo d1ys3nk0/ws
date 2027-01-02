@@ -15,10 +15,10 @@ const (
 )
 
 type PushRepositoryResult struct {
-	Name     string
-	Trunk    string
-	Revision string
-	Outcome  PushOutcome
+	Name     string      `json:"name"`
+	Trunk    string      `json:"trunk"`
+	Revision string      `json:"revision"`
+	Outcome  PushOutcome `json:"outcome"`
 }
 
 // pushTarget resolves the current local trunk and its destination.
