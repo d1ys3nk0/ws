@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
@@ -23,16 +22,19 @@ func gitRaw(dir string, args ...string) (string, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &errout
 	if e := cmd.Run(); e != nil {
-		return "", fmt.Errorf("%s: %w", redactURLCredentials(fmt.Sprintf("git %s in %s: %s", strings.Join(args, " "), dir, strings.TrimSpace(errout.String()))), e)
+		publicArgs := make([]string, len(args))
+		stderr := strings.TrimSpace(errout.String())
+		for i, arg := range args {
+			publicArgs[i] = publicGitURL(arg)
+			if publicArgs[i] != arg {
+				stderr = strings.ReplaceAll(stderr, arg, publicArgs[i])
+			}
+		}
+		return "", fmt.Errorf("%s: %w", redactURLCredentials(fmt.Sprintf("git %s in %s: %s", strings.Join(publicArgs, " "), dir, stderr)), e)
 	}
 	return out.String(), nil
 }
 
-var urlCredentials = regexp.MustCompile(`([[:alpha:]][[:alnum:]+.-]*://)[^/\s]*@`)
-
-func redactURLCredentials(s string) string {
-	return urlCredentials.ReplaceAllString(s, "${1}[redacted]@")
-}
 func clean(path string) error {
 	for _, p := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"} {
 		v, e := git(path, "rev-parse", "--git-path", p)
@@ -140,7 +142,7 @@ func validateOriginURL(path string, r Repository, sourceDir string) error {
 		return e
 	}
 	if u != r.URL && !sameRelativeOrigin(sourceDir, r.URL, u) {
-		return fmt.Errorf("repository %s: origin mismatch: got %q, expected %q", r.Name, redactURLCredentials(u), redactURLCredentials(r.URL))
+		return fmt.Errorf("repository %s: origin mismatch: got %q, expected %q", r.Name, publicGitURL(u), publicGitURL(r.URL))
 	}
 	return nil
 }

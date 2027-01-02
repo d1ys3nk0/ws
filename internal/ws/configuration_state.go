@@ -6,22 +6,50 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 )
 
 // RecordedRepository freezes the selected execution contract, not script files.
 type RecordedRepository struct {
-	Repository  Repository `json:"repository"`
-	Hooks       Hooks      `json:"hooks,omitempty"`
-	Runners     Runners    `json:"runners"`
-	Fingerprint string     `json:"fingerprint"`
+	Repository     Repository `json:"repository"`
+	Hooks          Hooks      `json:"hooks,omitempty"`
+	Runners        Runners    `json:"runners"`
+	URLFingerprint string     `json:"url_fingerprint,omitempty"`
+	Fingerprint    string     `json:"fingerprint"`
 }
 
 func fingerprint(value any) string {
 	b, _ := json.Marshal(value)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func fingerprintRecordedRepository(record RecordedRepository) RecordedRepository {
+	if public := publicGitURL(record.Repository.URL); public != record.Repository.URL {
+		// Query parameters can change routing as well as credentials. Preserve
+		// exact origin comparison without retaining the unsanitized URL.
+		record.URLFingerprint = fingerprint(record.Repository.URL)
+		record.Repository.URL = public
+	}
+	record.Fingerprint = ""
+	record.Fingerprint = fingerprint(record)
+	return record
+}
+
+func redactRecordedOrigins(records []RecordedRepository) []RecordedRepository {
+	for i, record := range records {
+		if publicGitURL(record.Repository.URL) != record.Repository.URL {
+			// Copy before the first change. The input may belong to a live manifest.
+			redacted := slices.Clone(records)
+			for j := i; j < len(redacted); j++ {
+				redacted[j] = fingerprintRecordedRepository(redacted[j])
+			}
+			return redacted
+		}
+	}
+	return records
 }
 
 func (e *Engine) recordConfiguration(m *Manifest) []RecordedRepository {
@@ -60,9 +88,7 @@ func (e *Engine) recordConfiguration(m *Manifest) []RecordedRepository {
 			}
 		}
 		r.Hooks = nil
-		item := RecordedRepository{Repository: r, Hooks: hooks, Runners: runners}
-		item.Fingerprint = fingerprint(item)
-		result = append(result, item)
+		result = append(result, fingerprintRecordedRepository(RecordedRepository{Repository: r, Hooks: hooks, Runners: runners}))
 	}
 	ordered, _ := e.Config.Order()
 	rank := map[string]int{"root": 0}
@@ -156,7 +182,7 @@ func (e *Engine) AdoptConfiguration(selector, context string) (ConfigurationAdop
 				return fmt.Errorf("cannot remove selected repository %s", old.Repository.Name)
 			}
 			a, b := old.Repository, current.Repository
-			if a.Name != b.Name || a.Path != b.Path || a.URL != b.URL || a.Trunk != b.Trunk {
+			if a.Name != b.Name || a.Path != b.Path || a.URL != b.URL || old.URLFingerprint != current.URLFingerprint || a.Trunk != b.Trunk {
 				return fmt.Errorf("cannot rebind owned repository %s; restore its recorded configuration", a.Name)
 			}
 			if m.State != "ready" && !reflect.DeepEqual(a.DependsOn, b.DependsOn) {

@@ -191,6 +191,12 @@ func validatePersisted(s store, tag string, p *persistedManifest) error {
 			return fmt.Errorf("invalid persisted merge message: %w", err)
 		}
 	}
+	for _, record := range p.Recorded {
+		if record.URLFingerprint != "" && (len(record.URLFingerprint) != 64 || !objectPattern.MatchString(record.URLFingerprint) ||
+			record.Repository.URL != publicGitURL(record.Repository.URL)) {
+			return fmt.Errorf("invalid recorded origin fingerprint for %s", record.Repository.Name)
+		}
+	}
 	if _, ok := p.Repositories["root"]; !ok {
 		return fmt.Errorf("manifest has no root repository state")
 	}
@@ -290,6 +296,7 @@ func (s store) save(m *Manifest) error {
 	if err := validatePersisted(s, manifestKey(m), &p); err != nil {
 		return err
 	}
+	p.Recorded = redactRecordedOrigins(p.Recorded)
 	if err := secureDirectory(s.dir, true); err != nil {
 		return err
 	}
@@ -436,6 +443,9 @@ func (s store) load(tag string) (*Manifest, error) {
 	if err = validatePersisted(s, tag, &p); err != nil {
 		return nil, err
 	}
+	// Historical owner-only manifests may contain a raw origin. Preserve
+	// their validated identity and redact on the next state mutation.
+	p.Recorded = redactRecordedOrigins(p.Recorded)
 	return s.hydrate(tag, p)
 }
 func (s store) all() ([]*Manifest, error) {

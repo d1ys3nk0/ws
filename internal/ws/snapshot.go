@@ -29,12 +29,17 @@ func portableURL(raw string) string {
 	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "file:") || strings.HasPrefix(raw, ".") {
 		return ""
 	}
+	raw = publicGitURL(raw)
 	u, err := url.Parse(raw)
 	if err == nil && u.Scheme != "" {
 		u.User = nil
 		u.RawQuery = ""
+		u.ForceQuery = false
 		u.Fragment = ""
 		return u.String()
+	}
+	if strings.Contains(raw, "://") {
+		return ""
 	}
 	// SCP syntax may contain an SSH username, but never a password.
 	if !strings.Contains(raw, ":") {
