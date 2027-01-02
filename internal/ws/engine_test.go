@@ -352,7 +352,7 @@ func TestCreateMergeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantWorkspace := filepath.Join(filepath.Dir(e.Root), filepath.Base(e.Root)+"."+m.WorkspaceID)
+	wantWorkspace := filepath.Join(e.Root, ".wt", "feature-1")
 	if m.Workspace != wantWorkspace {
 		t.Fatalf("workspace = %q, want %q", m.Workspace, wantWorkspace)
 	}

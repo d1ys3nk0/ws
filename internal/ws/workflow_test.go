@@ -72,7 +72,7 @@ func TestExpansionPreservesWorkAndResumesHooks(t *testing.T) {
 		t.Fatalf("root hook generations: %q", data)
 	}
 }
-func TestExpansionRejectsMissingDependencyAndDirtyWork(t *testing.T) {
+func TestExpansionRejectsMissingDependencyAndPreservesDirtyWork(t *testing.T) {
 	e := fixture(t, 3)
 	e.Config.Children[2].DependsOn = []string{"repo1"}
 	saveContractConfig(t, e)
@@ -87,12 +87,16 @@ func TestExpansionRejectsMissingDependencyAndDirtyWork(t *testing.T) {
 	if err = e.Add(m, "repo2"); err == nil {
 		t.Fatal("missing dependency accepted")
 	}
-	put(t, filepath.Join(m.Workspace, "dirty.txt"), "work")
-	if err = e.Add(m, "repo1,repo2"); err == nil {
-		t.Fatal("dirty work accepted")
-	}
 	if len(m.Repositories) != 2 || m.State != "ready" {
 		t.Fatal("failed preflight mutated selection")
+	}
+	dirty := filepath.Join(m.Workspace, "dirty.txt")
+	put(t, dirty, "work")
+	if err = e.Add(m, "repo1,repo2"); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(dirty); err != nil || string(content) != "work" || len(m.Repositories) != 4 {
+		t.Fatalf("expansion failed to preserve existing changes: %q, %v", content, err)
 	}
 }
 func TestRetainedCleanupAllowsDescendantsAndRejectsWork(t *testing.T) {

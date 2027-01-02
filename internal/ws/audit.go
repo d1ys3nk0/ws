@@ -203,7 +203,7 @@ func (e *Engine) audit() (auditInventory, error) {
 
 	for _, manifest := range manifests {
 		for _, state := range manifest.Repositories {
-			if !state.Owned || state.Removed {
+			if (!state.Owned && state.Intent != IntentCreate) || state.Removed {
 				continue
 			}
 			repo := inv.Repositories[state.Repository.Name]

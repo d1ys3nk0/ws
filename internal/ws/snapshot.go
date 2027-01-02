@@ -105,13 +105,12 @@ func (e *Engine) snapshotManifest(s *Snapshot, name string) (*Manifest, error) {
 	if !seen["root"] {
 		return nil, fmt.Errorf("snapshot has no root repository")
 	}
-	// Empty --only normally means all repositories; construct root-only explicitly.
-	m, err := e.createPlanManifest(name, strings.Join(names, ","), "")
+	// A snapshot owns its repository selection independently of create options.
+	engine := *e
+	engine.RootOnly = len(names) == 0
+	m, err := engine.createPlanManifest(name, strings.Join(names, ","), "")
 	if err != nil {
 		return nil, err
-	}
-	if len(names) == 0 {
-		m.Repositories = m.Repositories[:1]
 	}
 	if len(m.Repositories) != len(s.Repositories) {
 		return nil, fmt.Errorf("snapshot selection does not match configured repositories")
@@ -180,6 +179,9 @@ func (e *Engine) restoreCollision(m *Manifest) error {
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
 		progress.start(r.Repository.Name)
+		if err := e.checkWorktreePath(m, r); err != nil {
+			return err
+		}
 		if r.Owned || r.Intent == "create" {
 			if _, err := os.Lstat(r.Path); err == nil {
 				if err = e.owned(m, r); err != nil {
@@ -202,8 +204,8 @@ func (e *Engine) restoreCollision(m *Manifest) error {
 		if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
 			return fmt.Errorf("repository %s: restore path collision %s", r.Repository.Name, r.Path)
 		}
-		if _, err := git(r.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
-			return fmt.Errorf("repository %s: restore branch collision", r.Repository.Name)
+		if err := checkCreateBranch(r, workspaceName(m)); err != nil {
+			return err
 		}
 		progress.done("validated")
 	}
@@ -253,6 +255,11 @@ func (e *Engine) Restore(s *Snapshot, name string, fetch bool) (*Manifest, error
 			return m, err
 		}
 	}
+	if m.Workspace == managedWorkspacePath(e.Root, m.Name) {
+		if err := e.prepareWorktreeDirectory(); err != nil {
+			return m, err
+		}
+	}
 	progress := progressFor(e.Progress, "restore worktrees", m.Repositories, stateName)
 	defer progress.failActive()
 	for i := range m.Repositories {
@@ -265,6 +272,12 @@ func (e *Engine) Restore(s *Snapshot, name string, fetch bool) (*Manifest, error
 				}
 			}
 			if !r.Owned {
+				if err := e.checkWorktreePath(m, r); err != nil {
+					return m, err
+				}
+				if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
+					return m, fmt.Errorf("repository %s: restore path collision %s", r.Repository.Name, r.Path)
+				}
 				r.Intent = "create"
 				if err = e.store.save(m); err != nil {
 					return m, err

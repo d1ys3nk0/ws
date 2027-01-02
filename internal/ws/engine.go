@@ -30,6 +30,8 @@ type Engine struct {
 	SkipHookGitHooks   bool
 	Keep               bool
 	DryRun             bool
+	RootOnly           bool
+	Expected           map[string]string
 }
 
 type RepositoryStatus struct {
@@ -80,6 +82,7 @@ type PlanStep struct {
 type OperationPlan struct {
 	Steps                 []PlanStep
 	Blockers              []string
+	BlockerCode           string
 	Unverified            []string
 	Command               string
 	DryRun                bool
@@ -91,6 +94,8 @@ type OperationPlan struct {
 	WorkspaceID           string
 	Workspace             string
 	Resources             []string
+	freshCreate           bool
+	baselineError         error
 }
 
 func Open(path string, out io.Writer) (*Engine, error) {
@@ -151,21 +156,14 @@ func (e *Engine) Select(selector, cwd string) (selected *Manifest, selectionErr 
 	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
 		abs = resolved
 	}
-	for _, m := range all {
-		workspace := filepath.Clean(m.Workspace)
-		if resolved, resolveErr := filepath.EvalSymlinks(workspace); resolveErr == nil {
-			workspace = resolved
+	if m := manifestAtPath(all, abs); m != nil {
+		if m.Version < 5 && m.State != StateDropped {
+			return nil, fmt.Errorf("legacy workspace must finish with the legacy VCM binary")
 		}
-		withinWorkspace := abs == workspace || strings.HasPrefix(abs, workspace+string(filepath.Separator))
-		if withinWorkspace {
-			if m.Version < 5 && m.State != StateDropped {
-				return nil, fmt.Errorf("legacy workspace must finish with the legacy VCM binary")
-			}
-			if m.Origin != e.Root {
-				return nil, fmt.Errorf("manifest workspace ownership mismatch")
-			}
-			return m, nil
+		if m.Origin != e.Root {
+			return nil, fmt.Errorf("manifest workspace ownership mismatch")
 		}
+		return m, nil
 	}
 	if implicit {
 		return nil, fmt.Errorf("workspace ID or path is required outside a managed workspace")
@@ -335,6 +333,12 @@ func parseSelectionList(flag, value string) ([]string, error) {
 }
 
 func (e *Engine) selectedRepositories(only, except string) ([]Repository, error) {
+	if e.RootOnly {
+		if only != "" || except != "" {
+			return nil, fmt.Errorf("--root-only cannot be combined with --only or --except")
+		}
+		return nil, nil
+	}
 	if only != "" && except != "" {
 		return nil, fmt.Errorf("--only and --except are mutually exclusive")
 	}
@@ -421,26 +425,22 @@ func (e *Engine) ensureCurrentSelection(m *Manifest) error {
 }
 
 func (e *Engine) CreateSelected(name, only, except string) (*Manifest, error) {
-	if !validBranch(name) {
-		return nil, fmt.Errorf("workspace name must be a valid Git branch")
-	}
-	selected, err := e.selectedRepositories(only, except)
+	m, err := e.createPlanManifest(name, only, except)
 	if err != nil {
 		return nil, err
 	}
+	name = m.Name
 	all, err := e.All()
 	if err != nil {
 		return nil, err
 	}
+	selection := selectedNames(m)
 	for _, m := range all {
 		if m.Version == 5 && m.Name == name && m.State == "creating" {
-			if m.Version < 3 {
-				return m, legacyCreationError(m.Tag)
-			}
 			if err := e.ensureCurrentSelection(m); err != nil {
 				return m, err
 			}
-			if !sameSelection(m, selected) {
+			if !reflect.DeepEqual(selectedNames(m), selection) {
 				return m, fmt.Errorf("create selection does not match the interrupted managed workspace; retry with the originally selected repositories")
 			}
 			return m, e.resumeCreate(m)
@@ -449,21 +449,6 @@ func (e *Engine) CreateSelected(name, only, except string) (*Manifest, error) {
 			return nil, fmt.Errorf("active workspace already exists with name %s", m.Name)
 		}
 	}
-	workspaceID, err := WorkspaceID()
-	if err != nil {
-		return nil, err
-	}
-	path := changeWorkspace(e.Root, workspaceID)
-	rootURL, err := git(e.Root, "remote", "get-url", "origin")
-	if err != nil {
-		return nil, err
-	}
-	m := &Manifest{Version: 5, WorkspaceID: workspaceID, Name: name, CreatedAt: time.Now().UTC(), RootOrigin: e.Root, RootCustody: "ws", Workspace: path, Origin: e.Root, Config: e.Config, State: "creating", Hooks: map[string]HookState{}}
-	m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: "root", URL: rootURL, Trunk: e.Config.Root.Trunk, Hooks: e.Config.Root.Hooks}, Origin: e.Root, Path: path, CheckoutCustody: "ws", BranchCustody: "ws"})
-	for _, r := range selected {
-		m.Repositories = append(m.Repositories, RepoState{Repository: r, Origin: filepath.Join(e.Root, r.Path), Path: filepath.Join(path, r.Path), CheckoutCustody: "ws", BranchCustody: "ws"})
-	}
-	m.Recorded = e.recordConfiguration(m)
 	if err = e.preflightCreate(m); err != nil {
 		return nil, err
 	}
@@ -476,95 +461,118 @@ func (e *Engine) CreateSelected(name, only, except string) (*Manifest, error) {
 // CreateExisting adopts a root worktree created by an external harness. Workspace Steward
 // never owns that directory; it owns only the child worktrees it creates.
 func (e *Engine) CreateExisting(name, rootPath, only, except string) (*Manifest, error) {
-	selected, err := e.selectedRepositories(only, except)
+	m, fresh, err := e.existingRootManifest(name, rootPath, only, except)
 	if err != nil {
 		return nil, err
+	}
+	if fresh {
+		if err := e.preflightCreate(m); err != nil {
+			return nil, err
+		}
+		if err := e.store.save(m); err != nil {
+			return nil, err
+		}
+	}
+	return m, e.resumeCreate(m)
+}
+
+func (e *Engine) existingRootManifest(name, rootPath, only, except string) (*Manifest, bool, error) {
+	selected, err := e.selectedRepositories(only, except)
+	if err != nil {
+		return nil, false, err
 	}
 	rootPath, err = filepath.Abs(rootPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rootPath, err = filepath.EvalSymlinks(rootPath)
 	if err != nil {
-		return nil, fmt.Errorf("existing root: %w", err)
+		return nil, false, fmt.Errorf("existing root: %w", err)
 	}
 	if rootPath == e.Root {
-		return nil, fmt.Errorf("existing root must be a linked worktree, not the canonical checkout")
+		return nil, false, fmt.Errorf("existing root must be a linked worktree, not the canonical checkout")
 	}
 	if err := clean(rootPath); err != nil {
-		return nil, fmt.Errorf("existing root: %w", err)
+		return nil, false, fmt.Errorf("existing root: %w", err)
 	}
 	if top, err := git(rootPath, "rev-parse", "--show-toplevel"); err != nil || top != rootPath {
-		return nil, fmt.Errorf("existing root must be a registered checkout root")
+		return nil, false, fmt.Errorf("existing root must be a registered checkout root")
 	}
 	common, err := commonDir(rootPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	canonicalCommon, err := commonDir(e.Root)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if common != canonicalCommon {
-		return nil, fmt.Errorf("existing root must belong to the configured root repository")
+		return nil, false, fmt.Errorf("existing root must belong to the configured root repository")
 	}
 	all, err := e.All()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, prior := range all {
 		if prior.Version == 5 && prior.Workspace == rootPath && prior.State != StateDropped {
 			if name != "" && name != prior.Name {
-				return nil, fmt.Errorf("existing root is already managed as %s with branch %q", prior.WorkspaceID, prior.Name)
+				return nil, false, fmt.Errorf("existing root is already managed as %s with branch %q", prior.WorkspaceID, prior.Name)
 			}
 			if !sameSelection(prior, selected) {
-				return nil, fmt.Errorf("create selection does not match the interrupted managed workspace; retry with the originally selected repositories")
+				return nil, false, fmt.Errorf("create selection does not match the interrupted managed workspace; retry with the originally selected repositories")
 			}
-			return prior, e.resumeCreate(prior)
+			if prior.RootCustody != "external" || (prior.State != StateCreating && prior.State != StateReady) {
+				return nil, false, fmt.Errorf("existing root is already managed in state %s", prior.State)
+			}
+			return prior, false, nil
 		}
+	}
+	if err := validateRegisteredWorktree(e.Root, rootPath); err != nil {
+		return nil, false, err
 	}
 	// Capture both values before hooks can advance the canonical trunk.
 	initial, err := head(rootPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	createdAt := time.Now().UTC()
-	baseline, err := localBaseline(&RepoState{Repository: Repository{Name: "root", Trunk: e.Config.Root.Trunk}, Origin: e.Root})
+	baseline, err := e.readCreateBaseline(&RepoState{Repository: Repository{Name: "root", Trunk: e.Config.Root.Trunk}, Origin: e.Root})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if initial != baseline {
-		return nil, fmt.Errorf("existing root must start at configured trunk %s", e.Config.Root.Trunk)
+		return nil, false, fmt.Errorf("existing root must start at configured trunk %s", e.Config.Root.Trunk)
+	}
+	workspaceID, err := WorkspaceID()
+	if err != nil {
+		return nil, false, err
 	}
 	attached, branchErr := branch(rootPath)
 	branchCustody := "ws"
 	if branchErr == nil {
 		if name != "" && name != attached {
-			return nil, fmt.Errorf("existing root branch %q does not match requested name %q", attached, name)
+			return nil, false, fmt.Errorf("existing root branch %q does not match requested name %q", attached, name)
 		}
 		name = attached
 		branchCustody = "external"
 	} else {
 		if name == "" {
-			name = time.Now().UTC().Format("060102150405") + "-" + initial[:12]
+			name = newTag("workspace-" + workspaceID[:12])
 		}
 		if !validBranch(name) {
-			return nil, fmt.Errorf("workspace name must be a valid Git branch")
+			return nil, false, fmt.Errorf("workspace name must be a valid Git branch")
 		}
-		if _, err := git(e.Root, "show-ref", "--verify", "refs/heads/"+name); err == nil {
-			return nil, fmt.Errorf("generated workspace name %q collides; retry with ws create <name> --existing-root %s", name, rootPath)
+		root := RepoState{Origin: e.Root, Repository: Repository{Name: "root"}}
+		if err := checkCreateBranch(&root, name); err != nil {
+			return nil, false, err
 		}
 	}
 	if !validBranch(name) {
-		return nil, fmt.Errorf("workspace name must be a valid Git branch")
-	}
-	workspaceID, err := WorkspaceID()
-	if err != nil {
-		return nil, err
+		return nil, false, fmt.Errorf("workspace name must be a valid Git branch")
 	}
 	rootURL, err := git(e.Root, "remote", "get-url", "origin")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m := &Manifest{Version: 5, WorkspaceID: workspaceID, Name: name, CreatedAt: createdAt, RootOrigin: e.Root, RootCustody: "external", Workspace: rootPath, Origin: e.Root, Config: e.Config, State: StateCreating, Hooks: map[string]HookState{}}
 	m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: "root", URL: rootURL, Trunk: e.Config.Root.Trunk, Hooks: e.Config.Root.Hooks}, Origin: e.Root, Path: rootPath, Base: initial, Owned: true, CheckoutCustody: "external", BranchCustody: branchCustody})
@@ -572,13 +580,12 @@ func (e *Engine) CreateExisting(name, rootPath, only, except string) (*Manifest,
 		m.Repositories = append(m.Repositories, RepoState{Repository: r, Origin: filepath.Join(e.Root, r.Path), Path: filepath.Join(rootPath, r.Path), CheckoutCustody: "ws", BranchCustody: "ws"})
 	}
 	m.Recorded = e.recordConfiguration(m)
-	if err := e.preflightCreate(m); err != nil {
-		return nil, err
+	for _, prior := range all {
+		if prior.Version == 5 && prior.Name == m.Name && prior.State != StateDropped {
+			return nil, false, fmt.Errorf("active workspace already exists with name %s", prior.Name)
+		}
 	}
-	if err := e.store.save(m); err != nil {
-		return nil, err
-	}
-	return m, e.resumeCreate(m)
+	return m, true, nil
 }
 
 // ensureExternalRootBranch completes the first durable side effect of adopting
@@ -588,8 +595,14 @@ func (e *Engine) ensureExternalRootBranch(m *Manifest, root *RepoState) error {
 	if root.CheckoutCustody != "external" || root.BranchCustody != "ws" {
 		return nil
 	}
-	if _, err := os.Stat(root.Path); err != nil {
-		return fmt.Errorf("external root worktree disappeared before initialization completed; restore it at %s and retry", root.Path)
+	if err := e.checkWorktreePath(m, root); err != nil {
+		return err
+	}
+	if err := validateCheckoutRoot(root.Path, "root"); err != nil {
+		return err
+	}
+	if err := validateRegisteredWorktree(root.Origin, root.Path); err != nil {
+		return err
 	}
 	current, err := head(root.Path)
 	if err != nil {
@@ -625,21 +638,28 @@ func (e *Engine) preflightCreate(m *Manifest) error {
 		if err := e.reconcileSync(r.Repository, r.Origin); err != nil {
 			return err
 		}
-		if _, err := localBaseline(r); err != nil {
+		baseline, err := e.readCreateBaseline(r)
+		if err != nil {
 			return err
 		}
-		if i == 0 && m.RootCustody == "external" {
+		if _, pinned := e.Expected[r.Repository.Name]; pinned {
+			r.Base, r.ExpectedBase = baseline, baseline
+		}
+		if err := e.checkWorktreePath(m, r); err != nil {
+			return err
+		}
+		if r.Repository.Name == "root" && m.RootCustody == "external" {
 			progress.done("validated")
 			continue
 		}
 		if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
-			if i == 0 {
+			if r.Repository.Name == "root" {
 				return fmt.Errorf("managed workspace path collision: %s", r.Path)
 			}
 			return fmt.Errorf("repository %s: existing unowned path %s", r.Repository.Name, r.Path)
 		}
-		if _, err := git(r.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
-			return fmt.Errorf("repository %s: branch collision %s", r.Repository.Name, workspaceName(m))
+		if err := checkCreateBranch(r, workspaceName(m)); err != nil {
+			return err
 		}
 		progress.done("validated")
 	}
@@ -648,7 +668,16 @@ func (e *Engine) preflightCreate(m *Manifest) error {
 
 func (e *Engine) owned(m *Manifest, r *RepoState) (errOut error) {
 	defer classify(&errOut, "ownership", r.Repository.Name)
+	if err := e.checkWorktreePath(m, r); err != nil {
+		return err
+	}
 	if r.CheckoutCustody == "external" && r.Repository.Name == "root" {
+		if r.Path != m.Workspace || r.Origin != e.Root || canonicalPath(r.Path) != r.Path {
+			return fmt.Errorf("repository root: external worktree ownership paths mismatch")
+		}
+		if err := validateCheckoutRoot(r.Path, "root"); err != nil {
+			return err
+		}
 		if _, err := os.Stat(r.Path); err != nil {
 			return fmt.Errorf("external root worktree is unavailable; release the workspace before deleting it")
 		}
@@ -667,14 +696,13 @@ func (e *Engine) owned(m *Manifest, r *RepoState) (errOut error) {
 		if err != nil || b != workspaceName(m) {
 			return fmt.Errorf("repository root: expected workspace branch %s", workspaceName(m))
 		}
-		return nil
+		return validateRegisteredWorktree(r.Origin, r.Path)
 	}
 	expected := m.Workspace
 	if r.Repository.Name != "root" {
 		expected = filepath.Join(m.Workspace, r.Repository.Path)
 	}
-	workspaceMatches := m.RootCustody == "external" || isChangeWorkspace(e.Root, manifestKey(m), m.Workspace)
-	if r.Path != expected || !workspaceMatches || r.Origin != filepath.Join(e.Root, r.Repository.Path) {
+	if r.Path != expected || r.Origin != filepath.Join(e.Root, r.Repository.Path) {
 		return fmt.Errorf("repository %s: ownership paths mismatch", r.Repository.Name)
 	}
 	actual, err := filepath.EvalSymlinks(r.Path)
@@ -700,13 +728,24 @@ func (e *Engine) owned(m *Manifest, r *RepoState) (errOut error) {
 	if err != nil || b != workspaceName(m) {
 		return fmt.Errorf("repository %s: expected owned branch %s", r.Repository.Name, workspaceName(m))
 	}
-	return nil
+	return validateRegisteredWorktree(r.Origin, r.Path)
 }
 func (e *Engine) resumeCreate(m *Manifest) error {
 	if m.Version < 3 {
 		return legacyCreationError(m.Tag)
 	}
 	root := &m.Repositories[0]
+	if m.State == StateReady {
+		return e.checkCreateExpectations(m, false)
+	}
+	if err := e.checkCreateExpectations(m, true); err != nil {
+		return err
+	}
+	if m.RootCustody == "ws" && m.Workspace == managedWorkspacePath(e.Root, m.Name) {
+		if err := e.prepareWorktreeDirectory(); err != nil {
+			return err
+		}
+	}
 	selected := func(r *RepoState) bool {
 		return r == root || m.State != StateExpanding || slices.Contains(m.ExpansionAdded, r.Repository.Name)
 	}
@@ -721,15 +760,27 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 	baselines := progressFor(e.Progress, "record baselines", m.Repositories, stateName)
 	defer baselines.failActive()
 	baselines.start("root")
-	if err := e.ensureExternalRootBranch(m, root); err != nil {
-		return err
+	if m.State != StateExpanding {
+		if root.CheckoutCustody == "external" && root.ExpectedBase != "" {
+			if _, err := e.readCreateBaseline(root); err != nil {
+				return err
+			}
+		}
+		if err := e.ensureExternalRootBranch(m, root); err != nil {
+			return err
+		}
+		if root.CheckoutCustody == "external" {
+			if err := e.owned(m, root); err != nil {
+				return err
+			}
+		}
 	}
 	// Record local baselines for all selected repositories before project hooks run.
 	for i := range m.Repositories {
 		r := &m.Repositories[i]
 		baselines.start(r.Repository.Name)
 		if r.Base == "" {
-			base, err := localBaseline(r)
+			base, err := e.readCreateBaseline(r)
 			if err != nil {
 				return err
 			}
@@ -745,11 +796,11 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 	progress := beginProgress(e.Progress, "prepare worktrees", names)
 	defer progress.failActive()
 	progress.start("root")
-	if !root.Owned || root.CheckoutCustody == "external" {
+	if m.State != StateExpanding && (!root.Owned || root.CheckoutCustody == "external") {
 		if err := e.hooksAt(m, root, HookCreateBefore, root.Origin, false); err != nil {
 			return err
 		}
-		base, err := localBaseline(root)
+		base, err := e.readCreateBaseline(root)
 		if err != nil {
 			return err
 		}
@@ -782,11 +833,14 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 		}
 		progress.start(r.Repository.Name)
 		if !r.Owned {
+			if err := e.checkWorktreePath(m, r); err != nil {
+				return err
+			}
 			if i > 0 {
 				if err := e.hooksAt(m, r, HookCreateBefore, r.Origin, false); err != nil {
 					return err
 				}
-				base, err := localBaseline(r)
+				base, err := e.readCreateBaseline(r)
 				if err != nil {
 					return err
 				}
@@ -804,11 +858,14 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 				}
 			}
 			if !r.Owned {
+				if err := e.checkWorktreePath(m, r); err != nil {
+					return err
+				}
 				if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
 					return fmt.Errorf("repository %s: existing unowned path %s", r.Repository.Name, r.Path)
 				}
-				if _, err := git(r.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
-					return fmt.Errorf("repository %s: branch collision %s", r.Repository.Name, workspaceName(m))
+				if err := checkCreateBranch(r, workspaceName(m)); err != nil {
+					return err
 				}
 				r.Intent = "create"
 				if err := e.store.save(m); err != nil {
@@ -850,6 +907,10 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 		m.Repositories[i].Source = h
 	}
 	m.State = "ready"
+	m.Expansion, m.ExpansionAdded = nil, nil
+	for i := range m.Repositories {
+		m.Repositories[i].ExpectedBase = ""
+	}
 	return e.store.save(m)
 }
 func (e *Engine) hooks(m *Manifest, r *RepoState, phase string) error {
@@ -893,6 +954,11 @@ func (e *Engine) hooksAt(m *Manifest, r *RepoState, phase, directory string, upd
 			if m.Hooks[r.Repository.Name+"/"+phase+"/"+h.ID].Status == "failed" {
 				failed = true
 				break
+			}
+		}
+		if phase == HookCreateBefore && r.ExpectedBase != "" {
+			if _, err := e.readCreateBaseline(r); err != nil {
+				return err
 			}
 		}
 		if expected != "" && !failed {
@@ -1055,6 +1121,9 @@ func (e *Engine) recordHookRevision(r *RepoState, phase, directory string, updat
 	if updateSource {
 		r.Source = revision
 	} else if phase == HookCreateBefore {
+		if r.ExpectedBase != "" && revision != r.ExpectedBase {
+			return baselineConflict(r.Repository.Name, r.ExpectedBase, revision)
+		}
 		r.Base = revision
 	} else {
 		r.Target = revision
@@ -1145,9 +1214,6 @@ func (e *Engine) CreatePlan(name string) (OperationPlan, error) {
 }
 
 func (e *Engine) CreatePlanSelected(name, only, except string) (OperationPlan, error) {
-	if !validBranch(name) {
-		return OperationPlan{}, fmt.Errorf("workspace name must be a valid Git branch")
-	}
 	m, err := e.createPlanManifest(name, only, except)
 	if err != nil {
 		return OperationPlan{}, err
@@ -1156,34 +1222,54 @@ func (e *Engine) CreatePlanSelected(name, only, except string) (OperationPlan, e
 	if err != nil {
 		return OperationPlan{}, err
 	}
+	fresh := true
 	var blocker string
-	selected, err := e.selectedRepositories(only, except)
-	if err != nil {
-		return OperationPlan{}, err
-	}
 	for _, existing := range all {
-		if existing.Version != 5 || existing.Name != name || existing.State == "dropped" {
+		if existing.Version != 5 || existing.Name != m.Name || existing.State == "dropped" {
 			continue
 		}
+		fresh = false
 		if existing.State == "creating" {
-			m = existing
-			if !sameSelection(m, selected) {
+			if !reflect.DeepEqual(selectedNames(m), selectedNames(existing)) {
 				blocker = "create selection does not match interrupted managed workspace"
 			}
+			m = existing
 		} else {
 			blocker = "active managed workspace already exists: " + existing.WorkspaceID
 		}
 		break
 	}
-	resources := []string{}
-	for _, r := range m.Repositories {
-		resources = append(resources, r.Path)
-	}
-	plan := e.enrichPlan(OperationPlan{Command: "create", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace, Resources: resources}, m)
+	plan, err := e.createOperationPlan(m, fresh)
 	if blocker != "" {
 		plan.Blockers = append(plan.Blockers, blocker)
 	}
-	return plan, nil
+	return plan, err
+}
+
+func (e *Engine) CreateExistingPlan(name, rootPath, only, except string) (OperationPlan, error) {
+	m, fresh, err := e.existingRootManifest(name, rootPath, only, except)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	return e.createOperationPlan(m, fresh)
+}
+
+func (e *Engine) createOperationPlan(m *Manifest, fresh bool) (OperationPlan, error) {
+	resources := make([]string, 0, len(m.Repositories))
+	for _, r := range m.Repositories {
+		resources = append(resources, r.Path)
+	}
+	plan := e.enrichPlan(OperationPlan{Command: "create", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace, Resources: resources, freshCreate: fresh}, m)
+	return plan, plan.baselineError
+}
+
+func (p *OperationPlan) recordBlocker(err error) {
+	var operation *Error
+	if errors.As(err, &operation) && operation.Code == "baseline_conflict" {
+		p.BlockerCode = operation.Code
+		p.baselineError = err
+	}
+	p.Blockers = append(p.Blockers, err.Error())
 }
 
 func (e *Engine) pendingSync() []PendingSyncStatus {

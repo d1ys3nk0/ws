@@ -194,23 +194,20 @@ func (e *Engine) enrichPlan(plan OperationPlan, m *Manifest) OperationPlan {
 		if m == nil {
 			return plan
 		}
-		fresh := true
-		for _, r := range states {
-			if r.Base != "" || r.Owned || r.Intent != "" {
-				fresh = false
-			}
-		}
-		if fresh {
+		if plan.freshCreate {
 			if err := e.preflightCreate(m); err != nil {
-				plan.Blockers = append(plan.Blockers, err.Error())
+				plan.recordBlocker(err)
 			}
 		} else {
+			if err := e.checkCreateExpectations(m, false); err != nil {
+				plan.recordBlocker(err)
+			}
 			progress := progressFor(e.Progress, "preview", states, stateName)
 			for i := range states {
 				r := &states[i]
 				progress.start(r.Repository.Name)
 				before := len(plan.Blockers)
-				if r.Owned {
+				if r.Owned && r.CheckoutCustody != "external" {
 					if err := e.owned(m, r); err != nil {
 						plan.Blockers = append(plan.Blockers, err.Error())
 					}
@@ -347,20 +344,23 @@ func (e *Engine) createPlanManifest(name, only, except string) (*Manifest, error
 	if err != nil {
 		return nil, err
 	}
-	if !validBranch(name) {
-		return nil, fmt.Errorf("workspace name must be a valid Git branch")
-	}
 	workspaceID, err := WorkspaceID()
 	if err != nil {
 		return nil, err
 	}
-	path := changeWorkspace(e.Root, workspaceID)
+	if name == "" {
+		name = newTag("workspace-" + workspaceID[:12])
+	}
+	if !validBranch(name) {
+		return nil, fmt.Errorf("workspace name must be a valid Git branch")
+	}
+	path := managedWorkspacePath(e.Root, name)
 	url, err := git(e.Root, "remote", "get-url", "origin")
 	if err != nil {
 		return nil, err
 	}
 	m := &Manifest{Version: 5, WorkspaceID: workspaceID, Name: name, CreatedAt: time.Now().UTC(), RootOrigin: e.Root, RootCustody: "ws", Origin: e.Root, Workspace: path, Config: e.Config, State: "creating", Hooks: map[string]HookState{}}
-	m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: "root", URL: url, Trunk: e.Config.Root.Trunk}, Origin: e.Root, Path: path, CheckoutCustody: "ws", BranchCustody: "ws"})
+	m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: "root", URL: url, Trunk: e.Config.Root.Trunk, Hooks: e.Config.Root.Hooks}, Origin: e.Root, Path: path, CheckoutCustody: "ws", BranchCustody: "ws"})
 	for _, r := range selected {
 		m.Repositories = append(m.Repositories, RepoState{Repository: r, Origin: filepath.Join(e.Root, r.Path), Path: filepath.Join(path, r.Path), CheckoutCustody: "ws", BranchCustody: "ws"})
 	}

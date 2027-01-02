@@ -205,6 +205,10 @@ func (c Config) Validate(root string) error {
 	names := map[string]bool{"root": true}
 	paths := []string{}
 	for _, r := range c.Children {
+		first, _, _ := strings.Cut(filepath.ToSlash(r.Path), "/")
+		if strings.EqualFold(first, worktreeDirectory) {
+			return fmt.Errorf("repository %s: path uses the reserved managed worktree directory %s", r.Name, worktreeDirectory)
+		}
 		if !identity.MatchString(r.Name) || names[r.Name] {
 			return fmt.Errorf("duplicate or invalid repository name %q", r.Name)
 		}

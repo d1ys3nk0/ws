@@ -39,6 +39,7 @@ type RepoState struct {
 	Origin       string     `json:"-"`
 	Path         string     `json:"-"`
 	Base         string     `json:"base,omitempty"`
+	ExpectedBase string     `json:"-"`
 	Source       string     `json:"source,omitempty"`
 	Target       string     `json:"target,omitempty"`
 	TargetBefore string     `json:"target_before,omitempty"`
@@ -107,6 +108,7 @@ type persistedManifest struct {
 }
 type persistedRepoState struct {
 	Base            string `json:"base,omitempty"`
+	ExpectedBase    string `json:"expected_base,omitempty"`
 	Source          string `json:"source,omitempty"`
 	Target          string `json:"target,omitempty"`
 	TargetBefore    string `json:"target_before,omitempty"`
@@ -194,10 +196,13 @@ func validatePersisted(s store, tag string, p *persistedManifest) error {
 		if name != "root" && !identity.MatchString(name) {
 			return fmt.Errorf("invalid recorded repository name %q", name)
 		}
-		for _, hash := range []string{r.Base, r.Source, r.Target, r.TargetBefore, r.MergeTree, r.MergeCommit} {
+		for _, hash := range []string{r.Base, r.ExpectedBase, r.Source, r.Target, r.TargetBefore, r.MergeTree, r.MergeCommit} {
 			if hash != "" && !objectPattern.MatchString(hash) {
 				return fmt.Errorf("repository %s has invalid recorded Git object", name)
 			}
+		}
+		if r.ExpectedBase != "" && r.ExpectedBase != r.Base {
+			return fmt.Errorf("repository %s has an inconsistent expected baseline", name)
 		}
 		if r.Owned && r.Base == "" {
 			return fmt.Errorf("repository %s owns a worktree without a recorded base", name)
@@ -217,13 +222,13 @@ func validatePersisted(s store, tag string, p *persistedManifest) error {
 			return fmt.Errorf("repository %s has an incomplete merge intent", name)
 		}
 		switch r.Intent {
-		case "", "create", "merge", "refresh", "remove":
+		case "", "create", "merge", "refresh", "remove", "release":
 		default:
 			return fmt.Errorf("repository %s has invalid intent", name)
 		}
 	}
 	switch p.State {
-	case "creating", "ready", "refreshing", "merging", "merge-finalizing", "dropping", "dropped", "expanding", "restoring", "integrated":
+	case "creating", "ready", "refreshing", "merging", "merge-finalizing", "dropping", "dropped", "expanding", "restoring", "integrated", "discarded", "discard-finalizing":
 	default:
 		return fmt.Errorf("invalid manifest lifecycle state")
 	}
@@ -266,7 +271,7 @@ func persisted(m *Manifest) persistedManifest {
 		p.CreatedAt = m.CreatedAt.UTC().Format(time.RFC3339Nano)
 	}
 	for _, r := range m.Repositories {
-		p.Repositories[r.Repository.Name] = persistedRepoState{Base: r.Base, Source: r.Source, Target: r.Target, TargetBefore: r.TargetBefore, MergeTree: r.MergeTree, MergeCommit: r.MergeCommit, Intent: r.Intent, Owned: r.Owned, CheckoutCustody: r.CheckoutCustody, BranchCustody: r.BranchCustody, Merged: r.Merged, Removed: r.Removed}
+		p.Repositories[r.Repository.Name] = persistedRepoState{Base: r.Base, ExpectedBase: r.ExpectedBase, Source: r.Source, Target: r.Target, TargetBefore: r.TargetBefore, MergeTree: r.MergeTree, MergeCommit: r.MergeCommit, Intent: r.Intent, Owned: r.Owned, CheckoutCustody: r.CheckoutCustody, BranchCustody: r.BranchCustody, Merged: r.Merged, Removed: r.Removed}
 	}
 	return p
 }
@@ -341,9 +346,13 @@ func (s store) hydrate(tag string, p persistedManifest) (*Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+		if rootOrigin != root || filepath.Clean(workspace) != workspace ||
+			rootCustody == "ws" && !managedWorkspaceMatches(root, workspaceID, name, workspace) {
+			return nil, fmt.Errorf("invalid persisted workspace ownership paths")
+		}
 	}
 	if info, err := os.Lstat(workspace); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("derived legacy workspace path is a symlink")
+		return nil, fmt.Errorf("recorded workspace path is a symlink")
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -363,7 +372,7 @@ func (s store) hydrate(tag string, p persistedManifest) (*Manifest, error) {
 			origin = filepath.Join(root, repository.Path)
 			path = filepath.Join(workspace, repository.Path)
 		}
-		m.Repositories = append(m.Repositories, RepoState{Repository: repository, Origin: origin, Path: path, Base: state.Base, Source: state.Source, Target: state.Target, TargetBefore: state.TargetBefore, MergeTree: state.MergeTree, MergeCommit: state.MergeCommit, Intent: state.Intent, Owned: state.Owned, CheckoutCustody: state.CheckoutCustody, BranchCustody: state.BranchCustody, Merged: state.Merged, Removed: state.Removed})
+		m.Repositories = append(m.Repositories, RepoState{Repository: repository, Origin: origin, Path: path, Base: state.Base, ExpectedBase: state.ExpectedBase, Source: state.Source, Target: state.Target, TargetBefore: state.TargetBefore, MergeTree: state.MergeTree, MergeCommit: state.MergeCommit, Intent: state.Intent, Owned: state.Owned, CheckoutCustody: state.CheckoutCustody, BranchCustody: state.BranchCustody, Merged: state.Merged, Removed: state.Removed})
 	}
 	appendState(Repository{Name: "root", URL: rootURL, Trunk: config.Root.Trunk, Hooks: config.Root.Hooks})
 	seen := map[string]bool{"root": true}
@@ -382,7 +391,7 @@ func (s store) hydrate(tag string, p persistedManifest) (*Manifest, error) {
 	sort.Strings(m.Missing)
 	for _, name := range m.Missing {
 		state := p.Repositories[name]
-		m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: name}, Base: state.Base, Source: state.Source, Target: state.Target, TargetBefore: state.TargetBefore, MergeTree: state.MergeTree, MergeCommit: state.MergeCommit, Intent: state.Intent, Owned: state.Owned, CheckoutCustody: state.CheckoutCustody, BranchCustody: state.BranchCustody, Merged: state.Merged, Removed: state.Removed})
+		m.Repositories = append(m.Repositories, RepoState{Repository: Repository{Name: name}, Base: state.Base, ExpectedBase: state.ExpectedBase, Source: state.Source, Target: state.Target, TargetBefore: state.TargetBefore, MergeTree: state.MergeTree, MergeCommit: state.MergeCommit, Intent: state.Intent, Owned: state.Owned, CheckoutCustody: state.CheckoutCustody, BranchCustody: state.BranchCustody, Merged: state.Merged, Removed: state.Removed})
 	}
 	return m, nil
 }

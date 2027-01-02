@@ -38,9 +38,6 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 					if err := e.owned(m, r); err != nil {
 						return nil, nil, err
 					}
-					if err := clean(r.Path); err != nil {
-						return nil, nil, err
-					}
 					progress.done("validated")
 					continue
 				}
@@ -55,6 +52,9 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 				return nil, nil, err
 			}
 			progress.done("validated")
+		}
+		if err := e.checkCreateExpectations(m, false); err != nil {
+			return nil, nil, err
 		}
 		return nil, names, nil
 	}
@@ -100,10 +100,14 @@ func (e *Engine) expansion(m *Manifest, only string) ([]RepoState, []string, err
 		if err := e.owned(m, r); err != nil {
 			return nil, nil, err
 		}
-		if err := clean(r.Path); err != nil {
-			return nil, nil, err
-		}
 		progress.done("validated")
+	}
+	// The root hook requires a clean checkout after execution. Refuse before
+	// expansion rather than begin an operation that cannot complete as planned.
+	if len(m.Repositories[0].Repository.Hooks[HookCreateAfter]) != 0 {
+		if err := clean(m.Workspace); err != nil {
+			return nil, nil, fmt.Errorf("root create-after hook requires a clean checkout: %w", err)
+		}
 	}
 	preview := *m
 	preview.Repositories = additions
@@ -117,7 +121,7 @@ func (e *Engine) AddPlan(m *Manifest, only string) OperationPlan {
 	plan := OperationPlan{Command: "add", DryRun: true, WorkspaceID: workspaceSelector(m), Workspace: m.Workspace}
 	additions, _, err := e.expansion(m, only)
 	if err != nil {
-		plan.Blockers = append(plan.Blockers, err.Error())
+		plan.recordBlocker(err)
 		return plan
 	}
 	if m.State == StateExpanding {
@@ -205,10 +209,5 @@ func (e *Engine) Add(m *Manifest, only string) error {
 			return err
 		}
 	}
-	if err := e.resumeCreate(m); err != nil {
-		return err
-	}
-	m.Expansion = nil
-	m.ExpansionAdded = nil
-	return e.store.save(m)
+	return e.resumeCreate(m)
 }

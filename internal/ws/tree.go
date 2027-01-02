@@ -46,16 +46,8 @@ func (e *Engine) changeAt(path string) (*Manifest, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	for _, manifest := range manifests {
-		workspace := filepath.Clean(manifest.Workspace)
-		if resolved, resolveErr := filepath.EvalSymlinks(workspace); resolveErr == nil {
-			workspace = resolved
-		}
-		if abs == workspace || strings.HasPrefix(abs, workspace+string(filepath.Separator)) {
-			return manifest, true, nil
-		}
-	}
-	return nil, false, nil
+	manifest := manifestAtPath(manifests, abs)
+	return manifest, manifest != nil, nil
 }
 
 func worktreeCounts(path string) (int, int, error) {
