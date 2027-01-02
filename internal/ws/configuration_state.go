@@ -322,8 +322,21 @@ func (e *Engine) AdoptConfiguration(selector, context string) (ConfigurationAdop
 				}
 			}
 		}
+		if result.RetryCommand == "" {
+			result.RetryCommand = retryLifecycleCommand(m)
+		}
+		base, source, err := e.externalRootAdoptionBaseline(m, invalid)
+		if err != nil {
+			return err
+		}
+		if base != "" {
+			result.ConfigurationDrift = append(result.ConfigurationDrift, "canonical root advanced; the external checkout will fast-forward after the create-before hook")
+		}
 		if e.DryRun {
 			return nil
+		}
+		if base != "" {
+			m.Repositories[0].Base, m.Repositories[0].Source = base, source
 		}
 		if resetForRefresh || resetForSource {
 			if m.HookHistory == nil {
@@ -362,6 +375,61 @@ func (e *Engine) AdoptConfiguration(selector, context string) (ConfigurationAdop
 	}
 	err := e.Mutate(action)
 	return result, err
+}
+
+func hasHookCheckpoint(m *Manifest, repository, phase string) bool {
+	for key := range m.Hooks {
+		if strings.HasPrefix(key, repository+"/"+phase+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) externalRootAdoptionBaseline(m *Manifest, invalid map[string]bool) (base, source string, err error) {
+	if m.State != StateCreating || m.RootCustody != "external" {
+		return "", "", nil
+	}
+	retryBefore := false
+	for key := range invalid {
+		if strings.HasPrefix(key, "root/"+HookCreateBefore+"/") {
+			retryBefore = true
+			break
+		}
+	}
+	if !retryBefore {
+		return "", "", nil
+	}
+	root := &m.Repositories[0]
+	base, err = e.readCreateBaseline(root)
+	if err != nil {
+		return "", "", err
+	}
+	if base == root.Base {
+		return "", "", nil
+	}
+	for _, child := range m.Repositories[1:] {
+		if child.Owned || child.Intent != IntentNone {
+			return "", "", fmt.Errorf("child repository creation already started; restore the recorded root baseline before retry")
+		}
+	}
+	if hasHookCheckpoint(m, "root", HookCreateAfter) || !ancestor(root.Origin, root.Base, base) {
+		return "", "", fmt.Errorf("cannot safely advance the recorded external root baseline after configuration adoption")
+	}
+	if err := e.owned(m, root); err != nil {
+		return "", "", err
+	}
+	if err := clean(root.Path); err != nil {
+		return "", "", err
+	}
+	source, err = head(root.Path)
+	if err != nil {
+		return "", "", err
+	}
+	if (source != root.Base && source != root.Source) || !ancestor(root.Origin, source, base) {
+		return "", "", fmt.Errorf("external root revision changed; preserve its work and restore the recorded revision before adoption")
+	}
+	return base, source, nil
 }
 
 func phaseRunners(hooks []Hook, runners Runners) Runners {

@@ -604,18 +604,18 @@ func (e *Engine) ensureExternalRootBranch(m *Manifest, root *RepoState) error {
 	if err := validateRegisteredWorktree(root.Origin, root.Path); err != nil {
 		return err
 	}
+	if attached, branchErr := branch(root.Path); branchErr == nil {
+		if attached != workspaceName(m) {
+			return fmt.Errorf("external root is on branch %q; expected %q", attached, workspaceName(m))
+		}
+		return nil
+	}
 	current, err := head(root.Path)
 	if err != nil {
 		return err
 	}
 	if current != root.Base {
 		return fmt.Errorf("external root revision changed before Workspace Steward attached branch %s", workspaceName(m))
-	}
-	if attached, branchErr := branch(root.Path); branchErr == nil {
-		if attached != workspaceName(m) {
-			return fmt.Errorf("external root is on branch %q; expected %q", attached, workspaceName(m))
-		}
-		return nil
 	}
 	if _, err := git(root.Origin, "show-ref", "--verify", "refs/heads/"+workspaceName(m)); err == nil {
 		return fmt.Errorf("workspace branch %q exists but is not attached to the recorded external root; remove the collision and retry", workspaceName(m))
@@ -796,7 +796,44 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 	progress := beginProgress(e.Progress, "prepare worktrees", names)
 	defer progress.failActive()
 	progress.start("root")
-	if m.State != StateExpanding && (!root.Owned || root.CheckoutCustody == "external") {
+	beforeRoot := m.State != StateExpanding && (!root.Owned || root.CheckoutCustody == "external")
+	if m.State != StateExpanding && root.CheckoutCustody == "external" && hasHookCheckpoint(m, "root", HookCreateAfter) {
+		beforeRoot = false
+		expected := root.Source
+		if expected == "" {
+			expected = root.Base
+		}
+		current, err := head(root.Path)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return fmt.Errorf("external root revision changed after create-after checkpoint; preserve its work and restore the recorded revision before retry")
+		}
+	}
+	if beforeRoot {
+		var externalHead string
+		if root.CheckoutCustody == "external" {
+			if err := clean(root.Path); err != nil {
+				return err
+			}
+			current, err := head(root.Path)
+			if err != nil {
+				return err
+			}
+			externalHead = current
+			if externalHead != root.Source && externalHead != root.Base {
+				return fmt.Errorf("external root revision changed before create-before; preserve its work and restore the recorded revision before retry")
+			}
+			if root.Source == "" {
+				// Keep the initial checkout revision if a hook advances Base
+				// and the process stops before the external root fast-forward.
+				root.Source = externalHead
+				if err := e.store.save(m); err != nil {
+					return err
+				}
+			}
+		}
 		if err := e.hooksAt(m, root, HookCreateBefore, root.Origin, false); err != nil {
 			return err
 		}
@@ -806,6 +843,9 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 		}
 		root.Base = base
 		if root.CheckoutCustody == "external" {
+			if err := e.owned(m, root); err != nil {
+				return err
+			}
 			if err := clean(root.Path); err != nil {
 				return err
 			}
@@ -813,14 +853,25 @@ func (e *Engine) resumeCreate(m *Manifest) error {
 			if err != nil {
 				return err
 			}
+			if current != externalHead {
+				return fmt.Errorf("external root revision changed during create-before; preserve its work before retry")
+			}
 			if current != base {
 				if !ancestor(root.Origin, current, base) {
 					return fmt.Errorf("external root cannot fast-forward to create-before baseline; recreate the harness worktree from trunk")
 				}
-				if _, err := git(root.Path, "merge", "--ff-only", base); err != nil {
+				if _, err := git(root.Path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", base); err != nil {
 					return fmt.Errorf("advance external root after create-before: %w", err)
 				}
 			}
+			actual, err := head(root.Path)
+			if err != nil {
+				return err
+			}
+			if actual != base {
+				return fmt.Errorf("external root did not remain at the recorded create-before revision")
+			}
+			root.Source = base
 		}
 		if err = e.store.save(m); err != nil {
 			return err
@@ -984,7 +1035,19 @@ func (e *Engine) hooksAt(m *Manifest, r *RepoState, phase, directory string, upd
 		for _, repository := range m.Repositories {
 			selected = append(selected, repository.Repository.Name)
 		}
-		hookEnvironment := append(os.Environ(), "WS_WORKSPACE_ID="+m.WorkspaceID, "WS_ROOT="+m.Workspace, "WS_ROOT_ORIGIN="+m.RootOrigin, "WS_SELECTED_REPOSITORIES="+strings.Join(selected, ","), "WS_REPOSITORY_NAME="+r.Repository.Name, "WS_REPOSITORY_ORIGIN="+r.Origin, "WS_REPOSITORY_PATH="+r.Path, "WS_REPOSITORY_BASE="+r.Base, "WS_HOOK_PHASE="+phase, "WS_HOOK_ID="+h.ID)
+		hookEnvironment := append(os.Environ(),
+			"WS_WORKSPACE_ID="+m.WorkspaceID,
+			"WS_WORKSPACE_NAME="+workspaceName(m),
+			"WS_ROOT="+m.Workspace,
+			"WS_ROOT_ORIGIN="+m.RootOrigin,
+			"WS_SELECTED_REPOSITORIES="+strings.Join(selected, ","),
+			"WS_REPOSITORY_NAME="+r.Repository.Name,
+			"WS_REPOSITORY_ORIGIN="+r.Origin,
+			"WS_REPOSITORY_PATH="+r.Path,
+			"WS_REPOSITORY_BASE="+r.Base,
+			"WS_HOOK_PHASE="+phase,
+			"WS_HOOK_ID="+h.ID,
+		)
 		if e.SkipHookGitHooks && (phase == HookMergeBefore || phase == HookMergeAfter) {
 			hookEnvironment, err = suppressGitHooks(hookEnvironment)
 			if err != nil {

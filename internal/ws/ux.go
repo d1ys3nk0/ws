@@ -176,7 +176,11 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 		if repository == nil {
 			return fmt.Errorf("hook repository is not selected")
 		}
-		if phase == HookCreateBefore && repository.Owned || (phase == HookCreateAfter || phase == HookMergeBefore || phase == HookDropBefore) && (!repository.Owned || repository.Removed) || phase == HookDropAfter && !repository.Removed {
+		externalRootBefore := m.State == StateCreating && repository.Repository.Name == "root" &&
+			m.RootCustody == "external" && repository.CheckoutCustody == "external" && !repository.Removed
+		if phase == HookCreateBefore && (repository.Removed || repository.Owned && !externalRootBefore) ||
+			(phase == HookCreateAfter || phase == HookMergeBefore || phase == HookDropBefore) && (!repository.Owned || repository.Removed) ||
+			phase == HookDropAfter && !repository.Removed {
 			return fmt.Errorf("hook %s is inconsistent with recorded resource state", key)
 		}
 		if phase == HookMergeAfter {
@@ -187,32 +191,7 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 			}
 		}
 
-		result.RetryCommand = "ws " + operation + " " + workspaceSelector(m)
-		if operation == "create" {
-			names := []string{}
-			for _, r := range m.Repositories {
-				if r.Repository.Name != "root" {
-					names = append(names, r.Repository.Name)
-				}
-			}
-			result.RetryCommand = "ws create " + workspaceName(m)
-			if len(names) > 0 {
-				result.RetryCommand += " --only " + strings.Join(names, ",")
-			} else if len(e.Config.Children) > 0 {
-				all := []string{}
-				for _, r := range e.Config.Children {
-					all = append(all, r.Name)
-				}
-				result.RetryCommand += " --except " + strings.Join(all, ",")
-			}
-		}
-		if m.State == "expanding" {
-			result.RetryCommand = "ws add " + workspaceSelector(m) + " --only " + strings.Join(m.Expansion, ",")
-		}
-		if m.Keep && (m.State == StateFinalizing || m.State == StateDiscardFinalizing) {
-			result.RetryCommand = "ws cleanup " + workspaceSelector(m)
-		}
-		result.RetryCommand += " --workspace " + quoteArgument(m.Origin)
+		result.RetryCommand = retryLifecycleCommand(m)
 		if !acknowledged {
 			return fmt.Errorf("inspect external effects of %s, then pass --acknowledge-effects to authorize its retry", key)
 		}
@@ -238,6 +217,45 @@ func (e *Engine) Recover(selector, context, key string, acknowledged bool) (Reco
 		err = e.Mutate(action)
 	}
 	return result, err
+}
+
+func retryLifecycleCommand(m *Manifest) string {
+	id := workspaceSelector(m)
+	var command string
+	switch m.State {
+	case StateCreating:
+		command = "create " + quoteArgument(workspaceName(m))
+		names := []string{}
+		for _, r := range m.Repositories {
+			if r.Repository.Name != "root" {
+				names = append(names, r.Repository.Name)
+			}
+		}
+		if len(names) == 0 {
+			command += " --root-only"
+		} else {
+			command += " --only " + strings.Join(names, ",")
+		}
+		if m.RootCustody == "external" {
+			command += " --existing-root " + quoteArgument(m.Workspace)
+		}
+	case StateExpanding:
+		command = "add " + id + " --only " + strings.Join(m.Expansion, ",")
+	case StateMerging, StateFinalizing:
+		command = "merge " + id
+		if m.State == StateFinalizing && m.Keep {
+			command = "cleanup " + id
+		}
+	case StateDropping:
+		command = "drop " + id
+	case StateDiscardFinalizing, StateRemoteFinalizing:
+		command = "cleanup " + id
+	case StateRefreshing:
+		command = "refresh " + id
+	default:
+		return ""
+	}
+	return "ws " + command + " --workspace " + quoteArgument(m.Origin)
 }
 
 type InitResult struct {
