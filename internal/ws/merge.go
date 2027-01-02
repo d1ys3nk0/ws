@@ -70,6 +70,14 @@ func (e *Engine) Drop(m *Manifest) error {
 			preflight.done("skipped")
 			continue
 		}
+		released, err := branchReleaseComplete(m, r)
+		if err != nil {
+			return err
+		}
+		if released {
+			preflight.done("already released")
+			continue
+		}
 		if r.Intent == IntentRelease {
 			detached, err := inspectExternalRelease(m, r)
 			if err != nil {
@@ -118,7 +126,11 @@ func (e *Engine) Drop(m *Manifest) error {
 		for i := range m.Repositories {
 			r := &m.Repositories[i]
 			backup.start(r.Repository.Name)
-			if !r.Removed && r.Owned {
+			released, err := branchReleaseComplete(m, r)
+			if err != nil {
+				return err
+			}
+			if !r.Removed && r.Owned && !released {
 				if _, err := os.Lstat(r.Path); err == nil {
 					if err = e.backup("drop", r.Path, r.Repository.Name, m); err != nil {
 						return err
@@ -139,8 +151,11 @@ func (e *Engine) Drop(m *Manifest) error {
 
 func (e *Engine) finalizeDrop(operation string, m *Manifest) error {
 	root := &m.Repositories[0]
-	rootPendingRemoval := false
-	if root.Intent == IntentRemove {
+	rootPendingRemoval, err := branchReleaseComplete(m, root)
+	if err != nil {
+		return err
+	}
+	if !rootPendingRemoval && root.Intent == IntentRemove {
 		_, err := os.Lstat(root.Path)
 		rootPendingRemoval = os.IsNotExist(err)
 	}
@@ -179,8 +194,13 @@ func (e *Engine) finalizeDrop(operation string, m *Manifest) error {
 			continue
 		}
 		if !r.Removed {
-			if r.Intent == "remove" {
-				if _, statErr := os.Lstat(r.Path); os.IsNotExist(statErr) {
+			if r.Intent == IntentRemove {
+				released, err := branchReleaseComplete(m, r)
+				if err != nil {
+					return err
+				}
+				_, statErr := os.Lstat(r.Path)
+				if released || os.IsNotExist(statErr) {
 					if err := e.removeOne(operation, m, r); err != nil {
 						return err
 					}
@@ -260,6 +280,13 @@ func (e *Engine) removeAll(operation string, m *Manifest) error {
 }
 
 func (e *Engine) releaseExternalRoot(m *Manifest, root *RepoState) error {
+	released, err := branchReleaseComplete(m, root)
+	if err != nil {
+		return err
+	}
+	if released {
+		return e.recordCheckoutRemoval(m, root)
+	}
 	detached := false
 	if root.Intent == IntentRelease {
 		var err error
@@ -315,12 +342,23 @@ func (e *Engine) releaseExternalRoot(m *Manifest, root *RepoState) error {
 			return err
 		}
 	}
-	root.Removed, root.Intent = true, IntentNone
+	return e.recordCheckoutRemoval(m, root)
+}
+
+func (e *Engine) recordCheckoutRemoval(m *Manifest, r *RepoState) error {
+	r.Removed, r.Intent = true, IntentNone
 	return e.store.save(m)
 }
 
 func (e *Engine) removeOne(operation string, m *Manifest, r *RepoState) (errOut error) {
 	defer classify(&errOut, "preflight", r.Repository.Name)
+	released, err := branchReleaseComplete(m, r)
+	if err != nil {
+		return err
+	}
+	if released {
+		return e.recordCheckoutRemoval(m, r)
+	}
 	if operation == "cleanup" {
 		if err := e.checkRetainedRemoval(m, r); err != nil {
 			return err
@@ -377,8 +415,7 @@ func (e *Engine) removeOne(operation string, m *Manifest, r *RepoState) (errOut 
 	if err := removeOwnedBranch(m, r); err != nil {
 		return err
 	}
-	r.Removed, r.Intent = true, ""
-	if err := e.store.save(m); err != nil {
+	if err := e.recordCheckoutRemoval(m, r); err != nil {
 		return err
 	}
 	e.logOperationOutcome(operation, r.Repository.Name, r.Path, "", "removed", LogChanged, " managed worktree and branch %s", workspaceName(m))
@@ -441,9 +478,16 @@ func originPathsCollide(origin, local, incoming string) bool {
 
 func (e *Engine) cleanupSafety(operation string, m *Manifest, r *RepoState) error {
 	managed := map[string]bool{}
-	for _, other := range m.Repositories {
+	for i := range m.Repositories {
+		other := &m.Repositories[i]
 		if other.Owned && !other.Removed && strings.HasPrefix(other.Path, r.Path+string(filepath.Separator)) {
-			managed[other.Path] = true
+			released, err := branchReleaseComplete(m, other)
+			if err != nil {
+				return err
+			}
+			if !released {
+				managed[other.Path] = true
+			}
 		}
 	}
 	err := filepath.Walk(r.Path, func(p string, info os.FileInfo, err error) error {

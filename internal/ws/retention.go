@@ -124,6 +124,10 @@ func (e *Engine) checkRetainedRemoval(m *Manifest, r *RepoState) (errOut error) 
 	if r.Removed {
 		return nil
 	}
+	released, err := branchReleaseComplete(m, r)
+	if err != nil || released {
+		return err
+	}
 	switch m.State {
 	case StateRemoteIntegrated, StateRemoteFinalizing:
 		if review, ok := m.Reviews[r.Repository.Name]; ok && review.Verification != "verified" {
@@ -187,43 +191,6 @@ func matchesRemoteProof(path, ref, expected string) bool {
 	const format = "%(objectname)%09%(objecttype)%09%(symref)%09%(refname)"
 	row, err := git(path, "--no-replace-objects", "for-each-ref", "--format="+format, ref)
 	return err == nil && row == expected+"\tcommit\t\t"+ref
-}
-
-// Reject refs used by another checkout before removing the branch. Git permits
-// update-ref to delete a checked-out branch, so compare-and-swap alone is insufficient.
-func branchRemovalRevision(m *Manifest, r *RepoState) (string, error) {
-	trees, err := inventoryWorktrees(r.Origin)
-	if err != nil {
-		return "", err
-	}
-	for _, tree := range trees {
-		if tree.Branch == workspaceName(m) {
-			return "", failure("ownership", r.Repository.Name, fmt.Errorf("repository %s: branch is still registered at %s; inspect its worktree before cleanup", r.Repository.Name, tree.Path))
-		}
-	}
-	branches, err := inventoryBranches(r.Origin)
-	if err != nil {
-		return "", err
-	}
-	expected := r.Source
-	if expected == "" {
-		expected = r.Base
-	}
-	actual := branches[workspaceName(m)]
-	if actual != "" && actual != expected {
-		return "", failure("revision-changed", r.Repository.Name, fmt.Errorf("repository %s: branch changed before cleanup; preserve it before retry", r.Repository.Name))
-	}
-	return actual, nil
-}
-
-func removeOwnedBranch(m *Manifest, r *RepoState) error {
-	revision, err := branchRemovalRevision(m, r)
-	if err != nil || revision == "" {
-		return err
-	}
-	ref := "refs/heads/" + workspaceName(m)
-	_, err = git(r.Origin, "update-ref", "-d", ref, revision)
-	return err
 }
 
 // An external checkout may be detached if the branch release was interrupted.
